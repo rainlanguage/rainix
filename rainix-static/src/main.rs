@@ -197,7 +197,6 @@ mod subgraph_targets;
 mod verify_status_recheck;
 
 use std::path::Path;
-/// THE directory generated Solidity sources live in, org-wide.
 /// The one directory generated Solidity sources live in; every site reads it here or via `generated-dir`.
 pub(crate) const GENERATED_DIR: &str = "src/generated";
 
