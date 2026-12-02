@@ -515,6 +515,7 @@
             bats test/bats/workflow/rainix-sol-static.test.bats
             bats test/bats/workflow/rainix-rs-static.test.bats
             bats test/bats/workflow/rainix-copy-artifacts.test.bats
+            bats test/bats/workflow/copy-artifacts-currency.test.bats
             bats test/bats/workflow/rainix-manual-sol-artifacts.test.bats
             bats test/bats/workflow/rainix-manual-sol-verify.test.bats
             bats test/bats/workflow/rainix-subgraph-deploy.test.bats

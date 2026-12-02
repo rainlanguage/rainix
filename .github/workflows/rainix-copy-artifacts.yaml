@@ -34,8 +34,9 @@ jobs:
         with:
           phase: mark
       # Currency-check every committed generated artifact by re-running each
-      # consumer-provided codegen step. The final git diff fails if any
-      # committed file has drifted from its source. The build-meta.sh hook is
+      # consumer-provided codegen step. The final currency check fails if any
+      # committed file has drifted from its source, or if regeneration wrote a
+      # file the repo does not track. The build-meta.sh hook is
       # consumer-supplied because rain meta build's invocation (input/output
       # filenames, meta type) varies per repo.
       #
@@ -86,9 +87,11 @@ jobs:
           phase: verify
       - name: Format (so generated artifacts match committed style)
         run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge fmt
+      # Staging first so untracked regenerated files reach the diff; .gitignore still applies.
       - name: Assert committed artifacts match freshly built
         run: |
-          if ! git diff --exit-code; then
-            echo "::error::Committed artifacts are stale. Regenerate (script/build-meta.sh, script/Build.sol, script/CopyArtifacts.sol, the regenerate-command input, forge fmt) and commit."
+          git add --all
+          if ! git diff --cached --exit-code; then
+            echo "::error::Committed artifacts are stale, or regeneration wrote a file that is not committed. Regenerate (script/build-meta.sh, script/Build.sol, script/CopyArtifacts.sol, the regenerate-command input, forge fmt) and commit."
             exit 1
           fi
