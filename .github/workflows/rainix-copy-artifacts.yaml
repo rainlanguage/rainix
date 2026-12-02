@@ -96,7 +96,8 @@ jobs:
       # nothing, and every addition, deletion and edit reaches the diff.
       - name: Assert committed artifacts match freshly built
         run: |
-          if ! git diff --exit-code; then
-            echo "::error::Committed artifacts are stale. Regenerate (script/build-meta.sh, script/Build.sol, script/CopyArtifacts.sol, the regenerate-command input, forge fmt) and commit."
+          git add --all
+          if ! git diff --cached --exit-code; then
+            echo "::error::Committed artifacts are stale, or regeneration wrote a file that is not committed. Regenerate (script/build-meta.sh, script/Build.sol, script/CopyArtifacts.sol, the regenerate-command input, forge fmt) and commit."
             exit 1
           fi
