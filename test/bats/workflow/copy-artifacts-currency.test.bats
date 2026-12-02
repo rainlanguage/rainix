@@ -4,8 +4,7 @@ setup() {
   assert_script="$(yq -r '.jobs["copy-artifacts"].steps[] | select(.name == "Assert committed artifacts match freshly built") | .run' "$workflow")"
 
   consumer="$(mktemp -d)"
-  # A consumer checkout is the only git state the step reads, so the fixture
-  # owns its whole git environment: no ambient config, no ambient excludes.
+  # Isolate from ambient git config and excludes.
   export GIT_CONFIG_NOSYSTEM=1
   export HOME="$consumer"
   cd "$consumer" || return 1
