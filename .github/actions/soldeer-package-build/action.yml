@@ -1,0 +1,22 @@
+name: soldeer-package-build
+description: >-
+  Builds the tree `.soldeerignore` would publish rather than the repo tree. The two are separate, hand-maintained definitions of what the library is, and the repo tree is always complete: a source the filter drops, or a shipped file whose import the filter drops, resolves in every repo-side check and fails only in a consumer's `forge build` after `soldeer install`. No-op for a repo with no `.soldeerignore`, since its published tree is the repo tree.
+inputs:
+  rainix-sha:
+    description: >-
+      The rainix commit whose `sol-shell` supplies `forge`. Pass the calling workflow's `env.RAINIX_SHA` so the package is built with the same toolchain the job's other steps use.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build the package as published
+      shell: bash
+      # Via env, never spliced into the script: any repo can call this, so the input is untrusted.
+      env:
+        RAINIX_SHA: ${{ inputs.rainix-sha }}
+      run: |
+        set -euo pipefail
+        # The check comes from this action's own checkout, so it tracks the action version, not the caller's pin.
+        nix develop "github:rainlanguage/rainix/$RAINIX_SHA#sol-shell" \
+          -c nix run "path:$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)#rainix-static" \
+          -- soldeer-package-build

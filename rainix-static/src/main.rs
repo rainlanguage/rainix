@@ -115,6 +115,8 @@
 //       requires an intent tag — and emit changed / version. Needs a full-depth
 //       checkout with tags; runs inside sol-shell, so `forge`, `curl` and `git`
 //       are on PATH.
+//   soldeer-package-build [--root <dir>] [--scratch <dir>]
+//       build what soldeer publishes, since repo-side checks see the tree before `.soldeerignore`.
 //   rpc-preflight [--root <dir>] [--github-env <file>] [--samples N]
 //                 [--timeout N] [--burst N] [--no-archive]
 //       Pick a working fork RPC endpoint per network and export it as
@@ -187,6 +189,7 @@ mod release_guard;
 mod rpc_preflight;
 mod safe_queue;
 mod soldeer_gate;
+mod soldeer_package_build;
 mod subgraph_build_hash;
 mod subgraph_probe;
 mod subgraph_targets;
@@ -393,6 +396,11 @@ fn main() {
                 .unwrap_or_else(|| fail("soldeer-gate: --package <name> required"));
             soldeer_gate::run(&pkg, flag(&args, "--github-output").as_deref());
         }
+        "soldeer-package-build" => {
+            let root = flag(&args, "--root").unwrap_or_else(|| ".".to_string());
+            let scratch = flag(&args, "--scratch");
+            soldeer_package_build::run(Path::new(&root), scratch.as_deref().map(Path::new));
+        }
         "codegen-declaration" => {
             let root = flag(&args, "--root").unwrap_or_else(|| ".".to_string());
             let state = flag(&args, "--state")
@@ -536,7 +544,8 @@ fn main() {
                 "rainix-static: unknown subcommand {other:?} \
                  (available: no-submodules, relative-src-imports, agent-context-cap, prompt-cap, \
                  comment-loc-cap, codegen-declaration, install-staged-config, snapshots-append-only, \
-                 mutation-ledger, ci-gate, soldeer-gate, rpc-preflight, release-guard, \
+                 mutation-ledger, ci-gate, soldeer-gate, soldeer-package-build, rpc-preflight, \
+                 release-guard, \
                  subgraph-probe, subgraph-build-hash, subgraph-targets, verify-status-recheck, \
                  safe-queue)"
             );

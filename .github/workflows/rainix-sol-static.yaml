@@ -69,6 +69,10 @@ jobs:
       # the published package; src/ imports are relative. After the install:
       # `dependencies/` is a root entry only once it exists.
       - uses: rainlanguage/rainix/.github/actions/relative-src-imports@main
+      # `.soldeerignore` can drop a file the published tree imports, which only a build of that tree sees.
+      - uses: rainlanguage/rainix/.github/actions/soldeer-package-build@main
+        with:
+          rainix-sha: ${{ env.RAINIX_SHA }}
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c slither .
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge fmt --check
       # forge's own linter. `forge lint` alone ALWAYS exits 0 — it prints its

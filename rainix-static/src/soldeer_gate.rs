@@ -123,7 +123,7 @@ fn norm_hash(entries: &mut Vec<Entry>) -> String {
 }
 
 /// Read a zip into (name, bytes) entries, skipping directory entries.
-fn read_zip(path: &Path) -> Vec<Entry> {
+pub(crate) fn read_zip(path: &Path) -> Vec<Entry> {
     let file = std::fs::File::open(path)
         .unwrap_or_else(|e| fail(&format!("open {}: {e}", path.display())));
     let mut archive = zip::ZipArchive::new(file)
@@ -326,16 +326,17 @@ pub(crate) fn run(pkg: &str, gh_out: Option<&str>) {
 
     // Local package content: `forge soldeer push --dry-run` writes
     // <cwd-basename>.zip into the cwd.
-    remove_cwd_zips();
+    remove_zips(Path::new("."));
     let spec = format!("{pkg}~{publish}");
     run_cmd(
         Command::new("forge").args(["soldeer", "push", &spec, "--dry-run"]),
         "forge soldeer push --dry-run",
     );
-    let local_zip = newest_cwd_zip().unwrap_or_else(|| fail("forge dry-run produced no .zip"));
+    let local_zip =
+        newest_zip(Path::new(".")).unwrap_or_else(|| fail("forge dry-run produced no .zip"));
     let mut local_entries = read_zip(&local_zip);
     let new_hash = norm_hash(&mut local_entries);
-    remove_cwd_zips();
+    remove_zips(Path::new("."));
 
     // Published content, hashed the same way; "none" when nothing is published.
     let old_hash = match &remote {
@@ -392,7 +393,7 @@ fn emit(gh_out: Option<&str>, lines: &str) {
 }
 
 /// Run a subprocess, inheriting stdio; fail loud on spawn error or nonzero exit.
-fn run_cmd(cmd: &mut Command, what: &str) {
+pub(crate) fn run_cmd(cmd: &mut Command, what: &str) {
     let status = cmd
         .status()
         .unwrap_or_else(|e| fail(&format!("{what}: failed to spawn: {e}")));
@@ -450,10 +451,10 @@ pub(crate) fn split_status_body(stdout: &str) -> Result<(u16, String), String> {
     Ok((status, body.to_string()))
 }
 
-/// Paths of `*.zip` files in the cwd.
-fn cwd_zips() -> Vec<PathBuf> {
+/// Paths of `*.zip` files directly in `dir`.
+fn zips_in(dir: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(".") {
+    if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "zip") {
@@ -464,15 +465,15 @@ fn cwd_zips() -> Vec<PathBuf> {
     v
 }
 
-fn remove_cwd_zips() {
-    for p in cwd_zips() {
+pub(crate) fn remove_zips(dir: &Path) {
+    for p in zips_in(dir) {
         let _ = std::fs::remove_file(p);
     }
 }
 
-/// Most recently modified `*.zip` in the cwd (the dry-run output).
-fn newest_cwd_zip() -> Option<PathBuf> {
-    cwd_zips()
+/// Most recently modified `*.zip` in `dir` (the dry-run output).
+pub(crate) fn newest_zip(dir: &Path) -> Option<PathBuf> {
+    zips_in(dir)
         .into_iter()
         .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
 }
