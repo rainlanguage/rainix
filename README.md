@@ -74,6 +74,12 @@ Downstream flakes can compose their own tasks and shells using:
 
 ### Reusable Workflows
 
+Every secret a reusable reads is declared in its `workflow_call.secrets`.
+`secrets: inherit` forwards only within the caller's own organization, so a
+caller outside `rainlanguage` maps each secret it has explicitly, e.g.
+`CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}`. The examples below use
+`secrets: inherit`, which is enough for same-org callers.
+
 #### rainix-sol-static
 
 `.github/workflows/rainix-sol-static.yaml` runs `rainix-sol-static` (slither) on
@@ -88,6 +94,25 @@ jobs:
 ```
 
 Runs `forge soldeer install` automatically when a `soldeer.lock` is present.
+
+Also fails when comment lines exceed twice the code lines summed over the
+tracked files in a bucket (`rainix-static comment-loc-cap`, strict; the over-cap
+bucket's totals and every file's counts printed on failure). Two buckets by
+default, `src .github` and `test`, each capped on its own: test code is bulky
+and assertion-dense, so pooling it with `src` raises the cap src's prose is
+measured against until the ratio stops meaning anything. A default bucket a repo
+has no directory for is skipped. A file under a directory named `deprecated`
+counts toward neither side, so deprecated code is never edited to satisfy the
+cap. To scan other directories call
+`rainlanguage/rainix/.github/actions/comment-loc-cap@main` directly with its
+`buckets` input, one bucket per line.
+
+Also fails when a tracked `src/**/*.sol` imports through a path whose first
+segment is an entry of the repo root (`src/…`, `test/…`, `dependencies/…`;
+`rainix-static relative-src-imports`). The published package ships `src/`
+without `remappings.txt`, so such an import resolves against the consumer's
+root. Import relatively (`./`, `../`) or through the versioned dependency name
+(`forge-std-1.17.0/…`).
 
 #### rainix-sol-legal
 
@@ -116,20 +141,17 @@ jobs:
     secrets: inherit
 ```
 
-`secrets: inherit` is required because the reusable wires the standard fork RPC
-env vars (`ARBITRUM_RPC_URL`, `BASE_RPC_URL`, `BASE_SEPOLIA_RPC_URL`,
-`BSC_RPC_URL`, `ETHEREUM_RPC_URL`, `FLARE_RPC_URL`, `HYPEREVM_RPC_URL`,
-`POLYGON_RPC_URL`, `ROBINHOOD_RPC_URL`, `SEPOLIA_RPC_URL`,
-`CI_DEPLOY_SEPOLIA_RPC_URL`) plus `ETHERSCAN_API_KEY` and `DEPLOYMENT_KEY` from
-the consumer org's secrets/vars. Repos that do no fork tests can ignore — empty
-values are harmless.
+The secrets matter because the reusable wires the standard fork RPC env vars
+(`ARBITRUM_RPC_URL`, `BASE_RPC_URL`, `BASE_SEPOLIA_RPC_URL`, `BSC_RPC_URL`,
+`ETHEREUM_RPC_URL`, `FLARE_RPC_URL`, `HYPEREVM_RPC_URL`, `POLYGON_RPC_URL`,
+`ROBINHOOD_RPC_URL`, `SEPOLIA_RPC_URL`, `ZEROG_RPC_URL`) from the consumer org's
+`RPC_URL_<NETWORK>_FORK` secrets/vars, plus `ETHERSCAN_API_KEY` and
+`DEPLOYMENT_KEY`. Repos that do no fork tests can ignore — empty values are
+harmless.
 
-`CI_DEPLOY_SEPOLIA_RPC_URL` and the `ETH_RPC_URL` it is bound to are LEGACY and
-scheduled for removal (rainlanguage/rainix#340). `ETH_RPC_URL` reads as though
-it means Ethereum mainnet but resolves to the Sepolia-era deploy secret, so a
-test trusting the name forks the wrong network. New code wants
-`ETHEREUM_RPC_URL` or `SEPOLIA_RPC_URL` — whichever it actually means — both of
-which the preflight health-checks before binding.
+`ETH_RPC_URL` is not set, so `forge test` never runs against an implicit default
+fork. Fork tests name the network they mean (`ETHEREUM_RPC_URL`,
+`SEPOLIA_RPC_URL`, ...), each health-checked by the preflight before binding.
 
 #### rainix-sol (composite)
 
@@ -159,23 +181,37 @@ single job it runs whichever of these the repo has:
   plus the alias and released-suites libs generated from the record). The same
   regeneration `rainix-tag-release` re-runs at publish time to prove the tagged
   commit's frozen snapshot is a fresh one.
-- `install-staged-config` → the repo root, for a `Build.sol` that also generates
-  the repo's own `foundry.toml` network sections and `.env.example` variables.
-  It cannot write them — foundry refuses every filesystem-cheatcode write to the
-  project root's `foundry.toml`, whatever `fs_permissions` says — so it splices
-  between the repo's own markers and writes to `.staged-config/`, and rainix
-  installs each staged file over the file of that name at the root, then removes
-  the directory. `rainix-tag-release` runs the same install after its
-  release-time regeneration, so the publish guard's clean-tree check covers the
-  config too; `rainix-static install-staged-config` is the same step locally
-  (`sol-shell` carries it). Such a repo supplies the marker pairs in its two
-  files, `fs_permissions` `read` on `./foundry.toml` and `./.env.example` plus
-  `read-write` on `./.staged-config`, and `script/Build.sol` — no install script
-  of its own, and no `.gitignore` entry, the install having removed the
-  directory before anything looks at the tree.
+- `.staged-config/` → the root files of the same names, then the dir is removed.
+  `Build.sol` stages there because foundry refuses a cheatcode write to the root
+  `foundry.toml`. Fails if the dir is empty, or missing while `foundry.toml`
+  carries `# rain-deploy:generated:` blocks. rainix is the only installer.
 - `forge build` + `./script/CopyArtifacts.sol --ffi` → committed ABI JSON
+- the `regenerate-command` input, when set → whatever else the repo commits
+  (bindings ABIs, subgraph codegen). Runs after the copy, outside any devshell,
+  so it picks its own shells.
 
 then `forge fmt` and the `git diff` assert.
+
+The diff answers "is the committed **content** current". It cannot answer "is
+anything still generating it": a generator that has stopped emitting a file
+writes nothing, the already-correct committed copy is left alone, and the job is
+green over a dead emitter (rainlanguage/rain.factory.deploy#35). Only the
+generator knows which paths it owns, as against a `src/generated/<tag>/`
+snapshot deliberately frozen forever — so the generator says so, on stdout:
+
+```
+rainix-codegen owns src/lib/LibReleasedSuites.sol
+```
+
+Whether it was written is observed, never declared: the job marks every tracked
+file's mtime before the first hook, tees every hook's stdout into one log, and
+after the last hook fails, naming the path, on anything declared `owns` whose
+mtime did not move or that is absent. Paths are repo-relative with no `.` or
+`..` segments; any other `rainix-codegen` line fails, other stdout is ignored.
+Nothing is declared by hand and no repo maintains a list: the same code that
+computes where to write emits these lines. A repo whose hooks print none keeps
+exactly today's behaviour — green, with a note that a dead emitter there is
+still invisible.
 
 ```yaml
 name: copy-artifacts
@@ -184,6 +220,8 @@ jobs:
   copy-artifacts:
     uses: rainlanguage/rainix/.github/workflows/rainix-copy-artifacts.yaml@main
     secrets: inherit
+    with:
+      regenerate-command: ./script/regenerate-bindings.sh
 ```
 
 This replaces the former `rainix-build-pointers` reusable — a pointer-only repo
@@ -209,8 +247,7 @@ regardless of the consumer's default devShell.
 
 #### rainix-rs-test
 
-`.github/workflows/rainix-rs-test.yaml` runs `cargo test` on Linux and macOS.
-Wrapper:
+`.github/workflows/rainix-rs-test.yaml` runs `cargo test` on Linux. Wrapper:
 
 ```yaml
 name: rainix-rs-test
@@ -344,7 +381,9 @@ carries a cargo lane and an npm lane, which a library repo may use instead of or
 alongside it; those gate on their own registry comparison (a normalized crate
 content hash against crates.io, the `npm pack` shasum against the published one)
 and take their version from the repo's own manifest via `cargo release` /
-`npm version`, not from the rules below.
+`npm version`, not from the rules below. The npm lane runs in `npm-package-dir`
+(default the repo root), so its package can live in a subdirectory beside the
+crates or Soldeer package.
 
 #### Library repos: what publishes, and when
 
@@ -503,6 +542,28 @@ putting a non-secret into a secret (where masking makes logs unreadable for no
 security benefit). `#` starts a comment, so a candidate can be parked with a
 note.
 
+**Fork tests go through a local failover proxy.** `rainix-sol-test` does not
+pick one URL per network. The `rpc-proxy` composite action starts
+[eRPC](https://github.com/erpc/erpc) (0.4.0, pinned by sha256) on the runner and
+points every `<NETWORK>_RPC_URL` the repo uses at `127.0.0.1:4000`. Per network
+its upstreams are the public candidates (the variable, then the defaults, each
+probed once without the load burst; one that refuses old state is declared to
+eRPC with the window it does serve) and then the secret, last. A request every
+upstream fails gets one more sweep, so it reaches the paid key at most twice.
+Every request fails over on its own: a 429, a 5xx, a timeout or a "missing trie
+node" on one upstream is retried on the next, so a public endpoint that
+throttles halfway through the suite no longer fails it, and the paid key only
+serves requests every public upstream failed. An empty answer (an EOA's `0x`
+code, a zero balance) is accepted where it lands and is not retried. Repeated
+reads are served from an in-run cache. The job summary lists the requests each
+upstream served, paid ones included.
+
+The secret reaches the proxy on every run except `pull_request_target`, which
+runs on public upstreams only. A newer push to the same branch cancels the stale
+run on that branch; the default branch keeps one concurrency group per commit,
+so every merge still runs to completion. Deploy and broadcast paths keep the
+single-URL preflight below.
+
 **Health is archive-aware.** A candidate must report the right chain id, then
 serve historical account state and a historical `eth_call` at the deepest block
 any repo in the org pins for that network, three times consecutively. An
@@ -510,9 +571,9 @@ any repo in the org pins for that network, three times consecutively. An
 suite with `trying to fork from an older block with a non-archive node`; a
 code-only check would select a host that answers no `eth_call` at all; and a
 single sample would qualify a load balancer that round-robins over a mix of
-archive and pruning backends. Ethereum, HyperEVM, Robinhood Chain and BNB Smart
-Chain are latest-only in every consumer, so they are not held to the archive
-bar, and neither are deploy/broadcast paths.
+archive and pruning backends. Ethereum, HyperEVM, Robinhood Chain, BNB Smart
+Chain and 0G are latest-only in every consumer, so they are not held to the
+archive bar, and neither are deploy/broadcast paths.
 
 **Health also covers load, not just correctness.** Chain id, historical state
 and historical `eth_call` are all correctness questions, and an endpoint that is
@@ -552,7 +613,6 @@ candidates at all is left exactly as it is today.
 - Solidity: solc 0.8.25
 - Foundry: via foundry.nix
 - Graph CLI: 0.69.2
-- Goldsky CLI: 13.3.4
 
 ## License
 

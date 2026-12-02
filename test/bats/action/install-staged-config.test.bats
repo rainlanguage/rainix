@@ -1,10 +1,3 @@
-# The install-staged-config composite's bash half: which trees reach the Rust
-# install and which are skipped. What a staging directory must CONTAIN, and
-# what installing it does, is covered by the Rust unit tests in
-# rainix-static/src/staged_config.rs; what is asserted here is the one decision
-# bash makes — because this action runs in every sol consumer, and a skip and a
-# pass are the same green.
-
 setup() {
   repo_root="$BATS_TEST_DIRNAME/../../.."
   action="$repo_root/.github/actions/install-staged-config/action.yml"
@@ -16,76 +9,140 @@ teardown() {
   rm -rf "$work"
 }
 
-# The action script run against $work as the repo, with `nix` stubbed to echo
-# its argv — so what reaches the binary is asserted without a build.
-run_step() {
-  cd "$work" || return 1
-  GITHUB_ACTION_PATH="$repo_root/.github/actions/install-staged-config" \
-    ACTION_SCRIPT="$action_script" \
-    bash -c '
-      nix() {
-        printf "nix"
-        printf " <%s>" "$@"
-        printf "\n"
-      }
-      export -f nix
-      bash -c "$ACTION_SCRIPT"
-    '
+mk_marked_consumer() {
+  printf '[profile.default]\n# rain-deploy:generated:rpc_endpoints:begin\nold = "x"\n# rain-deploy:generated:rpc_endpoints:end\n' >"$work/foundry.toml"
+  printf 'OLD_RPC_URL=\n' >"$work/.env.example"
 }
 
-@test "a repo with a staging directory reaches the install" {
-  mkdir -p "$work/.staged-config"
-  printf 'generated\n' > "$work/.staged-config/foundry.toml"
-
-  run run_step
-
-  [ "$status" -eq 0 ]
-  [[ "$output" != *"skip"* ]]
-  [[ "$output" == *"<install-staged-config>"* ]]
+install() {
+  run rainix-static install-staged-config --root "$work"
 }
 
-# Every consumer that generates no config stages nothing, and must not pay a
-# nix build to be told so.
-@test "a repo with nothing staged skips without building the binary" {
-  run run_step
+@test "the action runs the subcommand from its own checkout" {
+  # shellcheck disable=SC2016
+  run env GITHUB_ACTION_PATH="$repo_root/.github/actions/install-staged-config" ACTION_SCRIPT="$action_script" bash -c '
+    nix() { printf "nix"; printf " <%s>" "$@"; printf "\n"; }
+    export -f nix
+    bash -c "$ACTION_SCRIPT"
+  '
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"nothing staged; skip"* ]]
-  [[ "$output" != *"<install-staged-config>"* ]]
+  [[ "$output" == *"#rainix-static> <--> <install-staged-config>" ]]
+  [[ "$output" == "nix <run> <path:$(cd "$repo_root" && pwd)#rainix-static>"* ]]
 }
 
-# Bash decides only whether there is anything at the path. Every question about
-# WHAT is there belongs to the check, which refuses these — a bash-side `-d`
-# would answer them with a silent skip instead.
-@test "a FILE at the staging path reaches the check rather than being skipped" {
-  printf 'not a directory\n' > "$work/.staged-config"
+@test "every staged file replaces the root file of the same name" {
+  mk_marked_consumer
+  mkdir "$work/.staged-config"
+  printf 'NEW FOUNDRY\n' >"$work/.staged-config/foundry.toml"
+  printf 'NEW_RPC_URL=\n' >"$work/.staged-config/.env.example"
 
-  run run_step
+  install
 
   [ "$status" -eq 0 ]
-  [[ "$output" != *"skip"* ]]
-  [[ "$output" == *"<install-staged-config>"* ]]
+  [ "$(cat "$work/foundry.toml")" = "NEW FOUNDRY" ]
+  [ "$(cat "$work/.env.example")" = "NEW_RPC_URL=" ]
+  [[ "$output" == *"installed "*".env.example"* ]]
+  [[ "$output" == *"installed "*"foundry.toml"* ]]
 }
 
-@test "a dangling symlink at the staging path reaches the check" {
-  ln -s "$work/never-written" "$work/.staged-config"
+@test "the staging dir is removed once installed" {
+  mk_marked_consumer
+  mkdir "$work/.staged-config"
+  printf "# rain-deploy:generated:env:begin\nNEW\n" >"$work/.staged-config/foundry.toml"
 
-  run run_step
-
+  install
   [ "$status" -eq 0 ]
-  [[ "$output" != *"skip"* ]]
-  [[ "$output" == *"<install-staged-config>"* ]]
+  [ ! -e "$work/.staged-config" ]
+
+  install
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"does not exist"* ]]
+  [ "$(tail -1 "$work/foundry.toml")" = "NEW" ]
 }
 
-@test "the install runs from the composite's own checkout, not a pinned RAINIX_SHA" {
-  mkdir -p "$work/.staged-config"
+@test "a missing staging dir fails when foundry.toml has generated blocks" {
+  mk_marked_consumer
+  cp "$work/foundry.toml" "$work/before.toml"
 
-  run run_step
+  install
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::install-staged-config: .staged-config/ does not exist"* ]]
+  cmp "$work/foundry.toml" "$work/before.toml"
+}
+
+@test "an empty staging dir fails and installs nothing" {
+  mk_marked_consumer
+  cp "$work/foundry.toml" "$work/before.toml"
+  mkdir -p "$work/.staged-config/nested"
+  printf 'NOT STAGED\n' >"$work/.staged-config/nested/foundry.toml"
+
+  install
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::install-staged-config: .staged-config/ holds no files"* ]]
+  cmp "$work/foundry.toml" "$work/before.toml"
+  [ -d "$work/.staged-config" ]
+}
+
+@test "an empty staging dir fails even without generated blocks" {
+  printf '[profile.default]\n' >"$work/foundry.toml"
+  mkdir "$work/.staged-config"
+
+  install
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"holds no files"* ]]
+}
+
+@test "a repo that stages nothing and has no generated blocks is a no-op" {
+  printf '[profile.default]\n# mentions rain-deploy:generated: mid-line only\n' >"$work/foundry.toml"
+  cp "$work/foundry.toml" "$work/before.toml"
+
+  install
 
   [ "$status" -eq 0 ]
-  # The script resolves the path itself, so compare against the same absolute
-  # form rather than the `../../..` this file starts from.
-  local resolved
-  resolved="$(cd "$repo_root" && pwd)"
-  [[ "$output" == *"<path:$resolved#rainix-static>"* ]]
+  [[ "$output" == *"nothing staged"* ]]
+  cmp "$work/foundry.toml" "$work/before.toml"
+}
+
+@test "a repo with no foundry.toml and nothing staged is a no-op" {
+  install
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing staged"* ]]
+}
+
+@test "a marker after other text on its line still requires staging" {
+  printf '[profile.default]\nx = 1 # rain-deploy:generated:rpc_endpoints:begin\n' >"$work/foundry.toml"
+
+  install
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"does not exist"* ]]
+}
+
+@test "a repo with script/build.sh has its staged config installed" {
+  mk_marked_consumer
+  mkdir "$work/script" "$work/.staged-config"
+  printf '#!/usr/bin/env bash\n' >"$work/script/build.sh"
+  printf 'NEW FOUNDRY\n' >"$work/.staged-config/foundry.toml"
+
+  install
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$work/foundry.toml")" = "NEW FOUNDRY" ]
+  [ ! -e "$work/.staged-config" ]
+}
+
+@test "a repo with script/build.sh and nothing staged still fails" {
+  mk_marked_consumer
+  mkdir "$work/script"
+  printf '#!/usr/bin/env bash\n' >"$work/script/build.sh"
+
+  install
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"does not exist"* ]]
 }

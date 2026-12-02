@@ -1,24 +1,11 @@
 #!/usr/bin/env bash
 
-# Extract the contract address for a network from networks.json.
-# Usage: subgraph_network_address <networks_json_path> <network>
-subgraph_network_address() {
-  local networks_json="$1"
-  local network="$2"
-  jq -r --arg net "$network" '.[$net] | to_entries[0].value.address' "$networks_json"
-}
-
-# Derive a deterministic deploy version from contract address and git commit.
-# Usage: subgraph_deploy_version <address> <commit>
+# The deploy version label for a network: its label prefix (a networks.json
+# address, or `manifest`; see `rainix-static subgraph-targets`) and the hash of
+# its build (`rainix-static subgraph-build-hash`).
+# Usage: subgraph_deploy_version <label-prefix> <build-hash>
 subgraph_deploy_version() {
   local address="$1"
-  local commit="$2"
-  echo "${address}-${commit}"
-}
-
-# List all networks defined in networks.json.
-# Usage: subgraph_networks <networks_json_path>
-subgraph_networks() {
-  local networks_json="$1"
-  jq -r 'keys[]' "$networks_json"
+  local build_hash="$2"
+  echo "${address}-${build_hash}"
 }
