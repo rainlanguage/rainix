@@ -531,19 +531,6 @@ fn main() {
                 burst,
             );
         }
-        "install-staged-config" => {
-            let root = flag(&args, "--root").unwrap_or_else(|| ".".to_string());
-            match staged_config::install(Path::new(&root)) {
-                Err(e) => fail(&format!("install-staged-config: {e}")),
-                Ok(staged_config::Outcome::NothingStaged) => {
-                    println!("install-staged-config: nothing staged; skip")
-                }
-                Ok(staged_config::Outcome::Installed(names)) => println!(
-                    "install-staged-config: installed {} over the repo root",
-                    names.join(", ")
-                ),
-            }
-        }
         other => {
             eprintln!(
                 "rainix-static: unknown subcommand {other:?} \
