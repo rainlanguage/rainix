@@ -87,13 +87,7 @@ jobs:
           phase: verify
       - name: Format (so generated artifacts match committed style)
         run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge fmt
-      # Staging first is what makes this a whole-tree comparison. `git diff`
-      # alone reads tracked content only, so a regeneration that writes to a
-      # path nothing has committed yet — a renamed contract, an added artifact —
-      # is invisible to it, while the artifact it supersedes stays committed and
-      # frozen at whatever the consumer's `src/**` still imports. `git add --all`
-      # respects .gitignore, so out/, cache/ and dependencies/ contribute
-      # nothing, and every addition, deletion and edit reaches the diff.
+      # Staging first so untracked regenerated files reach the diff; .gitignore still applies.
       - name: Assert committed artifacts match freshly built
         run: |
           git add --all
