@@ -107,9 +107,12 @@ pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
     // part of what gets packaged.
     remove_zips(root);
     run_cmd(
-        Command::new("forge")
-            .current_dir(root)
-            .args(["soldeer", "push", DRY_RUN_SPEC, "--dry-run"]),
+        Command::new("forge").current_dir(root).args([
+            "soldeer",
+            "push",
+            DRY_RUN_SPEC,
+            "--dry-run",
+        ]),
         "forge soldeer push --dry-run",
     );
     let zip = newest_zip(root).unwrap_or_else(|| fail("forge dry-run produced no .zip"));
@@ -167,7 +170,9 @@ pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
         ));
     }
     let _ = std::fs::remove_dir_all(&scratch);
-    println!("soldeer-package-build: clean — the package builds as published ({sol} Solidity files)");
+    println!(
+        "soldeer-package-build: clean — the package builds as published ({sol} Solidity files)"
+    );
 }
 
 #[cfg(test)]

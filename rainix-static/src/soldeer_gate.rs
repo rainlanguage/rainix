@@ -332,7 +332,8 @@ pub(crate) fn run(pkg: &str, gh_out: Option<&str>) {
         Command::new("forge").args(["soldeer", "push", &spec, "--dry-run"]),
         "forge soldeer push --dry-run",
     );
-    let local_zip = newest_zip(Path::new(".")).unwrap_or_else(|| fail("forge dry-run produced no .zip"));
+    let local_zip =
+        newest_zip(Path::new(".")).unwrap_or_else(|| fail("forge dry-run produced no .zip"));
     let mut local_entries = read_zip(&local_zip);
     let new_hash = norm_hash(&mut local_entries);
     remove_zips(Path::new("."));
