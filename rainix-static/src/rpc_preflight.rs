@@ -76,6 +76,11 @@ impl fmt::Display for Source {
 }
 
 impl Source {
+    /// `default[0]` as an eRPC upstream id fragment: `default-0`.
+    fn slug(&self) -> String {
+        self.to_string().replace('[', "-").replace(']', "")
+    }
+
     /// True for candidates that came from a GitHub secret, i.e. the ones whose
     /// URL may embed an API key and must be masked before it reaches GITHUB_ENV.
     fn is_secret(&self) -> bool {
@@ -190,10 +195,22 @@ pub(crate) const NETWORKS: &[Network] = &[
         // pin in the org (~20 months back).
         archive_blocks: &[280_000_000],
         probe_contract: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", // WETH
+        // arb-pokt.nodies.app is demoted from FIRST to last, 2026-10-05. All
+        // three pass the probe below at 5/5 sequential and 16/16 burst, so the
+        // order here was arbitrary; running rain.deploy's LibRainDeploy.t.sol
+        // (82 tests, 37 fork instantiations, ~250 calls) against each separates
+        // them completely:
+        //
+        //   arbitrum.gateway.tenderly.co    0 failing
+        //   42161.rpc.thirdweb.com         16 × HTTP 429
+        //   arb-pokt.nodies.app            38 × HTTP 429
+        //
+        // A 16-way burst cannot predict a 250-call suite, which is why the
+        // probe scored these equal while CI red-lined on the one it picked.
         defaults: &[
-            "https://arb-pokt.nodies.app",
-            "https://42161.rpc.thirdweb.com",
             "https://arbitrum.gateway.tenderly.co",
+            "https://42161.rpc.thirdweb.com",
+            "https://arb-pokt.nodies.app",
         ],
     },
     Network {
@@ -207,11 +224,16 @@ pub(crate) const NETWORKS: &[Network] = &[
         // mid-history, so a node holding only early state cannot pass either.
         archive_blocks: &[1, 39_000_000],
         probe_contract: "0x4200000000000000000000000000000000000006", // WETH predeploy
+        // Same suite run, same day: base.gateway.tenderly.co carried it with 0
+        // failing, base-pokt.nodies.app shed 30 requests as HTTP 429. nodies
+        // goes last for the reason given on arbitrum above; the middle two keep
+        // the order they had, both 5/5 and 16/16 on the probe and neither
+        // suite-tested.
         defaults: &[
-            "https://mainnet.base.org",
-            "https://base-pokt.nodies.app",
             "https://base.gateway.tenderly.co",
+            "https://mainnet.base.org",
             "https://base.drpc.org",
+            "https://base-pokt.nodies.app",
         ],
     },
     Network {
@@ -234,10 +256,11 @@ pub(crate) const NETWORKS: &[Network] = &[
         env_name: "FLARE_RPC_URL",
         secret_name: "RPC_URL_FLARE_FORK",
         chain_id: 14,
-        // rain.flare forks at 31_843_105 in ~19 test files (~23 months back) —
-        // the deepest historical read in the org outside rain.deploy's genesis
-        // search, and Flare public nodes are the most prune-happy.
-        archive_blocks: &[31_000_000],
+        // rain.flare forks at 37_796_420 (2025-02-21) in 11 test files, moved
+        // forward from 31_843_105 by rainlanguage/rain.flare#218. No longer the
+        // deepest read in the org — arbitrum's 280_000_000 is 2024-11-30 — but
+        // Flare public nodes are still the most prune-happy.
+        archive_blocks: &[37_000_000],
         probe_contract: "0x1D80c49BbBCd1C0911346656B529DF9E5c2F783d", // WNAT
         defaults: &[
             "https://flare-api.flare.network/ext/C/rpc",
@@ -270,10 +293,69 @@ pub(crate) const NETWORKS: &[Network] = &[
         // A pruning node is sufficient, so do not exclude one.
         archive_blocks: &[],
         probe_contract: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", // WETH
+        // eth-pokt.nodies.app is demoted to LAST per rainlanguage/rainix#340:
+        // from GitHub runners it answers the light probe and then returns
+        // `408 {"message":"Request timeout on the free plan..."}` under real
+        // fork traffic, which took out a rain.factory.deploy dispatch and a
+        // rain.metadata test run.
+        //
+        // THE TWO VANTAGE POINTS DISAGREE, so read the order as a preference
+        // rather than a ranking. Sustained-load measurement from one non-CI
+        // host on 2026-08-20 (60s rest, then four consecutive bursts of 16)
+        // says almost the opposite of the CI evidence above:
+        //
+        //   eth.drpc.org                 16/16 16/16 16/16 16/16
+        //   eth-pokt.nodies.app          16/16 16/16 16/16 16/16
+        //   mainnet.gateway.tenderly.co  15/16  0/16 14/16  1/16
+        //
+        // Public rate limits are per-IP, so a measurement from here does not
+        // predict a GitHub runner and vice versa — neither source is wrong and
+        // no static order can be right for both. drpc leads because it is the
+        // only endpoint with no evidence against it from EITHER vantage;
+        // tenderly is kept ahead of pokt because #340's demotion of pokt rests
+        // on the environment that actually matters (CI), even though it looks
+        // best from here. What makes this safe either way is the burst check in
+        // `probe`: whichever of these is throttled for the runner running right
+        // now is rejected and failed over. Reorder on CI evidence, not on a
+        // local measurement.
         defaults: &[
-            "https://eth-pokt.nodies.app",
-            "https://mainnet.gateway.tenderly.co",
             "https://eth.drpc.org",
+            "https://mainnet.gateway.tenderly.co",
+            "https://eth-pokt.nodies.app",
+        ],
+    },
+    Network {
+        key: "sepolia",
+        env_name: "SEPOLIA_RPC_URL",
+        secret_name: "RPC_URL_SEPOLIA_FORK",
+        chain_id: 11155111,
+        // The `RPC_URL_SEPOLIA_FORK` org secret existed with nothing consuming
+        // it (rainlanguage/rainix#340): no entry here meant it was never
+        // demand-scanned, never probed and never exported. Modelling it is what
+        // makes the secret reachable.
+        //
+        // Latest-only: no repo in the org forks Sepolia at a pinned block,
+        // precisely because the secret has never been consumable, so there is
+        // no live pin to protect and no reason to reject a pruning node. Per
+        // the rule on `archive_blocks`, add the deepest pin here the moment a
+        // consumer appears — probing shallower than a live pin is the failure
+        // this field exists to prevent.
+        archive_blocks: &[],
+        probe_contract: "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14", // WETH9
+        // Measured 2026-08-20, same method as the rest of the table: 5/5 on the
+        // sequential probe, then a 16-way burst. publicnode and thirdweb each
+        // went 5/5 and 16/16; tenderly went 5/5 but shed 3/16 to `-32005 rate
+        // limit exceeded`, so it is ordered last of the three.
+        //
+        // Deliberately absent, all measured the same day and all rejected:
+        // 1rpc.io/sepolia scored 4/5 and then 8/16 (`cu limit exceeded`, served
+        // with HTTP 200); sepolia.drpc.org refuses 100% behind a free-plan gate
+        // (`code 35`); rpc.sepolia.org is gone (404); eth-sepolia.public.
+        // blastapi.io is discontinued (403); endpoints.omniatech.io 521s.
+        defaults: &[
+            "https://ethereum-sepolia-rpc.publicnode.com",
+            "https://11155111.rpc.thirdweb.com",
+            "https://sepolia.gateway.tenderly.co",
         ],
     },
     Network {
@@ -284,10 +366,91 @@ pub(crate) const NETWORKS: &[Network] = &[
         // Latest-only in every consumer today.
         archive_blocks: &[],
         probe_contract: "0x5555555555555555555555555555555555555555", // WHYPE
+        // drpc leads, 2026-10-06: 2/2 on 12 repeated createFork/createSelectFork.
+        // 2026-11-17, eth_getCode of metaboard0 0x8fD50fF9..D721D2a1 at
+        // 43806326 (must be 0x) / latest (must be code). Head code at 43806326
+        // means the block tag is ignored; those are not defaults:
+        //   hyperliquid.drpc.org              0x / code
+        //   rpc.hyperlend.finance             0x / code
+        //   hyperliquid-json-rpc.stakely.io   0x / code
+        //   rpc.hyperlend.finance/archive     0x / code
+        //   rpc.hyperliquid.xyz/evm           code / code
+        //   hyperliquid.rpc.blxrbdn.com       code / code
+        //   rpc.hypurrscan.io                 code / code
+        //   999.rpc.thirdweb.com              code / code
         defaults: &[
-            "https://rpc.hyperliquid.xyz/evm",
-            "https://rpc.hyperlend.finance",
             "https://hyperliquid.drpc.org",
+            "https://rpc.hyperlend.finance",
+        ],
+    },
+    Network {
+        key: "robinhood",
+        env_name: "ROBINHOOD_RPC_URL",
+        secret_name: "RPC_URL_ROBINHOOD_FORK",
+        chain_id: 4663,
+        // Robinhood Chain is an Arbitrum Orbit L2 settling to Ethereum.
+        // Latest-only in every consumer today (st0x.deploy forks it at head
+        // for its prod-state and cross-chain parity pins); add the deepest
+        // pin here the moment a consumer forks it at a block.
+        archive_blocks: &[],
+        probe_contract: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73", // L2 WETH
+        // Measured 2026-09-09, same method as the rest of the table: 5/5 on
+        // the sequential probe, then a 16-way burst, from one non-CI host.
+        // The official public endpoint (rate-limited per the chain docs),
+        // tenderly and publicnode each went 5/5 and 16/16. Rejected the same
+        // day: robinhood.drpc.org answers `eth_chainId` and then refuses
+        // every `eth_call` (0/5) behind its plan gate; 4663.rpc.thirdweb.com
+        // reports `-32001 Invalid chain`.
+        defaults: &[
+            "https://robinhood-chain.gateway.tenderly.co",
+            "https://robinhood-rpc.publicnode.com",
+            "https://rpc.mainnet.chain.robinhood.com",
+        ],
+    },
+    Network {
+        key: "bsc",
+        env_name: "BSC_RPC_URL",
+        secret_name: "RPC_URL_BSC_FORK",
+        chain_id: 56,
+        // Latest-only in every consumer today (st0x.deploy forks it at head
+        // for its prod-state and cross-chain parity pins).
+        archive_blocks: &[],
+        probe_contract: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c", // WBNB
+        // Measured 2026-09-10, same method as the rest of the table: 5/5 on
+        // the sequential probe, then a 16-way burst, from one non-CI host.
+        // publicnode and the Binance dataseed each went 5/5 and 16/16.
+        // Rejected the same day: bsc.drpc.org 4/5 then 6/16; 56.rpc.thirdweb.com
+        // 5/5 then 0/16 (burst-throttled); binance.llamarpc.com and
+        // bsc.gateway.tenderly.co refused the light probe outright.
+        // The Binance dataseed leads: publicnode's BSC pool answered the
+        // preflight 3/3 and then served `block not found` for a head it had
+        // itself just reported (rain.deploy#161, a load balancer whose
+        // backends disagree on the tip), which is exactly the failure the
+        // burst check cannot see. Both stay candidates; the order is the
+        // preference.
+        defaults: &[
+            "https://bsc-dataseed.binance.org",
+            "https://bsc-rpc.publicnode.com",
+        ],
+    },
+    Network {
+        key: "zerog",
+        env_name: "ZEROG_RPC_URL",
+        secret_name: "RPC_URL_ZEROG_FORK",
+        chain_id: 16661,
+        // 0G mainnet. Latest-only in every consumer today; add the deepest pin
+        // here the moment a consumer forks it at a block.
+        archive_blocks: &[],
+        probe_contract: "0x1Cd0690fF9a693f5EF2dD976660a8dAFc81A109c", // W0G
+        // Measured 2026-11-12 with this preflight (--samples 5 --burst 16)
+        // from one non-CI host: the official endpoint, publicnode, drpc and
+        // thirdweb each passed all five sequential samples and all five
+        // 16-way bursts. The official endpoint leads as the chain's own.
+        defaults: &[
+            "https://evmrpc.0g.ai",
+            "https://0g-rpc.publicnode.com",
+            "https://0g.drpc.org",
+            "https://16661.rpc.thirdweb.com",
         ],
     },
 ];
@@ -345,9 +508,22 @@ fn classify(code: i64, message: &str, block: Option<u64>) -> Reason {
     let m = message.to_ascii_lowercase();
     let has = |needle: &str| m.contains(needle);
 
+    // Plan/quota FIRST, and specifically before the archive arm below: the
+    // free-plan gate reads "chain is not available on free plan", which the
+    // archive arm's "is not available" needle also matches. Whichever arm runs
+    // first wins, so a billing wall would otherwise be reported as a pruning
+    // node — the wrong actionable fact, and one that sends a reader looking for
+    // a deeper archive endpoint instead of a paid key.
+    //
+    // "free plan" / "paid plan" / "upgrade to" are the wording the throttling
+    // providers in this table actually use; none of them says "quota" or "rate
+    // limit" when the refusal is plan-based rather than burst-based.
     if code == -32001
         || has("usage limit")
         || has("current plan")
+        || has("free plan")
+        || has("paid plan")
+        || has("upgrade to")
         || has("quota")
         || has("rate limit")
         || has("too many requests")
@@ -390,6 +566,70 @@ fn classify(code: i64, message: &str, block: Option<u64>) -> Reason {
     Reason::RpcError { code }
 }
 
+/// Pull an error `(code, message)` out of a response body, whatever shape the
+/// provider chose to send it in.
+///
+/// Three shapes occur among the endpoints in this table, all captured live:
+///
+///   * `{"error":{"code":-32005,"message":"rate limit exceeded"}}` — the
+///     JSON-RPC envelope the spec asks for (tenderly, HTTP 429).
+///   * `{"error":"cu limit exceeded; ..."}` — `error` as a bare STRING rather
+///     than an object, served with **HTTP 200** (1rpc.io). This is the shape
+///     that matters most: with no envelope to read and a success status, an
+///     unhandled body here is indistinguishable from a healthy response, so
+///     the candidate is SELECTED and the suite dies later.
+///   * `{"message":"Request timeout on the free plan...","code":30}` — no
+///     envelope at all, the fields sit at the top level (drpc, HTTP 408).
+///
+/// A top-level `message`/`code` pair is only an error when there is no
+/// `result` beside it, so a healthy response that happens to carry a `message`
+/// field is never misread as a failure.
+fn error_fields(json: &serde_json::Value) -> Option<(i64, &str)> {
+    // An explicit `"error": null` is NOT an error: serde_json returns
+    // `Some(Value::Null)` for it, and providers echo it beside a healthy
+    // `result`. Filtering it out here keeps such a response a success.
+    if let Some(err) = json.get("error").filter(|err| !err.is_null()) {
+        // `error` as a bare string carries no code of its own; 0 is the
+        // "no code supplied" discriminant, exactly as for a missing field.
+        if let Some(message) = err.as_str() {
+            return Some((0, message));
+        }
+        let code = err
+            .get("code")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+        let message = err
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        return Some((code, message));
+    }
+    if json.get("result").is_none() {
+        if let Some(message) = json.get("message").and_then(serde_json::Value::as_str) {
+            let code = json
+                .get("code")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            return Some((code, message));
+        }
+    }
+    None
+}
+
+/// Reject on an HTTP status alone, when the body told us nothing.
+///
+/// 429 is a rate limit by definition, so it is a quota rejection even when the
+/// body is an HTML error page we refuse to parse — reporting it as a bare
+/// status would hide the one failure class this whole subcommand exists to
+/// route around.
+fn http_reason(status: u32) -> Reason {
+    match status {
+        429 => Reason::Quota { code: 0 },
+        s if s >= 400 => Reason::Http { status: s },
+        _ => Reason::BadResponse,
+    }
+}
+
 /// POST one JSON-RPC request and return its `result`.
 ///
 /// curl's stdout is captured and parsed; its stderr is captured and DROPPED
@@ -401,6 +641,16 @@ fn rpc(
     body: &str,
     block: Option<u64>,
 ) -> Result<serde_json::Value, Reason> {
+    finish_rpc(spawn_rpc(url, timeout, body)?, block)
+}
+
+/// Spawn one curl child with the request body already written to its stdin.
+///
+/// Split out from `rpc` so a caller can start MANY requests before waiting on
+/// any of them: spawning and collecting in one step serialises the probe, and a
+/// serial probe cannot generate the request RATE that plan throttling responds
+/// to. See `burst`.
+fn spawn_rpc(url: &Url, timeout: u32, body: &str) -> Result<std::process::Child, Reason> {
     let mut child = Command::new("curl")
         .args([
             "-s",
@@ -426,6 +676,11 @@ fn rpc(
         .as_mut()
         .and_then(|s| s.write_all(body.as_bytes()).ok())
         .ok_or(Reason::Unreachable { curl_exit: -1 })?;
+    Ok(child)
+}
+
+/// Wait for a spawned curl child and parse its response.
+fn finish_rpc(child: std::process::Child, block: Option<u64>) -> Result<serde_json::Value, Reason> {
     let out = child
         .wait_with_output()
         .map_err(|_| Reason::Unreachable { curl_exit: -1 })?;
@@ -442,27 +697,13 @@ fn rpc(
         Ok(v) => v,
         // A non-JSON body (an HTML error page, a proxy banner) is never parsed
         // for meaning and never printed; only the status survives.
-        Err(_) => {
-            return Err(if status >= 400 {
-                Reason::Http { status }
-            } else {
-                Reason::BadResponse
-            })
-        }
+        Err(_) => return Err(http_reason(status)),
     };
-    if let Some(err) = json.get("error") {
-        let code = err
-            .get("code")
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0);
-        let message = err
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
+    if let Some((code, message)) = error_fields(&json) {
         return Err(classify(code, message, block));
     }
     if status >= 400 {
-        return Err(Reason::Http { status });
+        return Err(http_reason(status));
     }
     json.get("result").cloned().ok_or(Reason::BadResponse)
 }
@@ -515,6 +756,72 @@ fn check_call_result(v: &serde_json::Value, block: Option<u64>) -> Result<(), Re
     }
 }
 
+/// Fire `n` identical requests SIMULTANEOUSLY and report each outcome
+/// (`None` = the request succeeded).
+///
+/// Every request is spawned before any is collected — that is the entire point.
+/// The sequential checks above issue a handful of calls with a full round trip
+/// of think time between them, which is a request RATE no plan throttle reacts
+/// to; that is why an endpoint can pass the preflight and then die under forge,
+/// which opens many concurrent state reads. This reproduces the rate, not just
+/// the calls.
+///
+/// `latest` and the cheapest available call, deliberately: the question here is
+/// "how many requests per second will you serve", not "how deep is your
+/// history" — that is already settled above — and multiplying archive reads by
+/// `n` would be a heavy and pointless load on every provider in the table.
+fn burst(url: &Url, net: &Network, n: u32, timeout: u32) -> Vec<Option<Reason>> {
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{{"to":"{}","data":"0x18160ddd"}},"latest"]}}"#,
+        net.probe_contract
+    );
+    let spawned: Vec<Result<std::process::Child, Reason>> =
+        (0..n).map(|_| spawn_rpc(url, timeout, &body)).collect();
+    spawned
+        .into_iter()
+        .map(|c| match c {
+            Ok(child) => match finish_rpc(child, None) {
+                Ok(v) => check_call_result(&v, None).err(),
+                Err(reason) => Some(reason),
+            },
+            Err(reason) => Some(reason),
+        })
+        .collect()
+}
+
+/// Verdict on a load burst: `Some(reason)` rejects the candidate.
+///
+/// The burst answers exactly ONE question — does this endpoint throttle at the
+/// request rate a fork suite generates — so it rejects for throttling and for
+/// nothing else. Correctness (chain id, archive depth, response shape) is
+/// already settled by the sequential phase, and a lone transient timeout inside
+/// a 16-way burst is not evidence of an unhealthy endpoint. Treating any single
+/// failure as fatal would make this preflight flakier than the outage it exists
+/// to prevent, and would reject endpoints the org depends on.
+///
+/// Hence a MAJORITY threshold rather than "any". Measured against the very
+/// candidates in this table (2026-08-20, from one host — see the ethereum
+/// `defaults` note on why one vantage point is not the whole story): a healthy
+/// public endpoint sheds the occasional request under burst — eth.drpc.org
+/// returned a single 429 in a burst of 8 and then served 32/32 twice — while a
+/// throttled or plan-gated one fails nearly all of them —
+/// mainnet.gateway.tenderly.co returned 9/16 and then 32/32 rate-limited, and
+/// sepolia.drpc.org refuses 100% behind a free-plan gate. Half separates those
+/// two populations with room to spare in both directions.
+fn burst_verdict(outcomes: &[Option<Reason>]) -> Option<Reason> {
+    let throttled: Vec<Reason> = outcomes
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|r| matches!(r, Reason::Quota { .. }))
+        .collect();
+    if throttled.len() * 2 > outcomes.len() {
+        throttled.first().copied()
+    } else {
+        None
+    }
+}
+
 /// Probe one candidate. Returns Ok only if EVERY check passes on EVERY sample.
 ///
 /// The three checks mirror what forge's fork backend does, in the order that
@@ -527,6 +834,13 @@ fn check_call_result(v: &serde_json::Value, block: Option<u64>) -> Result<(), Re
 ///      on top of (2) because some hosts serve historical code and state but
 ///      answer every eth_call with "method not supported"; a code-only probe
 ///      selects them and the suite dies later.
+///   4. a simultaneous `burst_size` burst — LOAD. Checks 1-3 are correctness
+///      questions, and an endpoint that is throttled rather than broken answers
+///      all of them perfectly: all three ethereum defaults passed 1-3 on
+///      2026-08-20 while two of them shed most of a concurrent burst. Without
+///      this step the preflight cannot tell a healthy endpoint from one that
+///      will 408 the moment forge opens real fork traffic, which is precisely
+///      the failure rainlanguage/rainix#340 is about.
 ///
 /// `samples` consecutive full passes are required. A single sample is not
 /// enough: the public load balancers round-robin over a mix of archive and
@@ -538,6 +852,7 @@ fn probe(
     samples: u32,
     timeout: u32,
     archive: bool,
+    burst_size: u32,
 ) -> Result<(), Reason> {
     let chain = rpc(
         url,
@@ -581,7 +896,50 @@ fn probe(
             check_call_result(&call, *b)?;
         }
     }
+
+    // Load last: it is the most expensive check and the only one that can be
+    // skipped (--burst 0), so everything cheap and disqualifying runs first.
+    //
+    // `samples` ROUNDS, back to back, and any one round failing is fatal. One
+    // round is not enough, and the reason is the shape of the limiter: these
+    // endpoints meter a token bucket, so the first burst after an idle period
+    // is served out of a full bucket and tells you nothing about sustained
+    // load. Measured against mainnet.gateway.tenderly.co on 2026-08-20 —
+    // 60s rest, then four consecutive bursts of 16 — the rounds throttled
+    // 1/16, then 16/16, then 2/16, then 15/16: round one PASSES and rounds two
+    // and four collapse completely. A fork suite is sustained load, not one
+    // burst, so the probe has to be too. (eth.drpc.org served 16/16 in all four
+    // rounds of the same run, so this does not simply reject everything.)
+    for _ in 0..samples {
+        if let Some(reason) = burst_verdict(&burst(url, net, burst_size, timeout)) {
+            return Err(reason);
+        }
+    }
     Ok(())
+}
+
+/// True when `text` references the identifier `name` as a WHOLE WORD.
+///
+/// A plain `contains` was sufficient only while no network name nested inside
+/// another. `sepolia` breaks that: `SEPOLIA_RPC_URL` is a substring of
+/// `BASE_SEPOLIA_RPC_URL`, so a substring scan makes every repo that forks Base
+/// Sepolia — most of the org — also look like it demands Ethereum Sepolia. A
+/// falsely demanded network is probed, and a network with no healthy candidate
+/// FAILS THE JOB, so the naive form would red repos that never touch Sepolia.
+///
+/// These names are identifiers, so the boundary rule is the identifier rule: a
+/// match counts only when neither neighbouring byte is `[A-Za-z0-9_]`. That
+/// keeps every real reference (`${SEPOLIA_RPC_URL}`, `vm.envString("…")`,
+/// `SEPOLIA_RPC_URL=…`) and drops every nested one.
+fn mentions(text: &str, name: &str) -> bool {
+    let bytes = text.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    text.match_indices(name).any(|(i, _)| {
+        let before = i == 0 || !ident(bytes[i - 1]);
+        let end = i + name.len();
+        let after = end >= bytes.len() || !ident(bytes[end]);
+        before && after
+    })
 }
 
 /// Networks the repo actually uses, by scanning tracked files for the env name
@@ -619,7 +977,7 @@ fn demanded(root: &Path) -> BTreeSet<&'static str> {
             continue;
         };
         for net in NETWORKS {
-            if text.contains(net.env_name) || text.contains(net.secret_name) {
+            if mentions(&text, net.env_name) || mentions(&text, net.secret_name) {
                 found.insert(net.key);
             }
         }
@@ -645,7 +1003,14 @@ fn export(path: &Path, name: &str, url: &Url) {
 }
 
 /// Run the preflight for every network the repo uses.
-pub(crate) fn run(root: &Path, github_env: &Path, samples: u32, timeout: u32, archive: bool) {
+pub(crate) fn run(
+    root: &Path,
+    github_env: &Path,
+    samples: u32,
+    timeout: u32,
+    archive: bool,
+    burst_size: u32,
+) {
     let want = demanded(root);
     if want.is_empty() {
         println!("rpc-preflight: repo references no fork RPC env vars; nothing to do");
@@ -682,7 +1047,7 @@ pub(crate) fn run(root: &Path, github_env: &Path, samples: u32, timeout: u32, ar
         let mut rejected: Vec<(Source, Reason)> = Vec::new();
         let mut selected: Option<(Source, Url)> = None;
         for (src, url) in candidates {
-            match probe(&url, net, samples, timeout, archive) {
+            match probe(&url, net, samples, timeout, archive, burst_size) {
                 Ok(()) => {
                     selected = Some((src, url));
                     break;
@@ -746,6 +1111,479 @@ pub(crate) fn run(root: &Path, github_env: &Path, samples: u32, timeout: u32, ar
     println!("rpc-preflight: clean");
 }
 
+/// Which list an upstream sits in: our own node first, then the public ones,
+/// then the paid key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tier {
+    /// Our own node behind its gate, reached through the local auth forwarder
+    /// the rpc-proxy action starts (`RAINIX_RPC_OWN_<NETWORK>`).
+    Own,
+    Public,
+    Paid,
+}
+
+/// One eRPC upstream: its id (what metrics and logs show), URL and tier.
+struct Upstream {
+    id: String,
+    url: Url,
+    tier: Tier,
+    /// `Some(n)` for a node that refused state further back than `n` blocks
+    /// below its head. eRPC is told it holds only that window, so an older
+    /// read skips it: a refusal does not always fail over (publicnode's 403 on
+    /// an old Robinhood block failed st0x.deploy run 40673454956).
+    window: Option<u64>,
+}
+
+/// Depths probed, deepest first, on networks with no archive pin.
+const STATE_DEPTHS: [u64; 4] = [1_000_000, 100_000, 10_000, 1_000];
+
+/// Depths probed on our own node after block 1, deepest first. Our Base node
+/// is a full node that holds about 13M blocks of state (2026-11-05), so its
+/// window is 10M; the Ethereum and Robinhood nodes are archive and pass at
+/// block 1.
+const OWN_DEPTHS: [u64; 5] = [10_000_000, 1_000_000, 100_000, 10_000, 1_000];
+
+/// The state our own node serves: `Some(None)` for full history (it answers
+/// `eth_getBalance` at block 1), `Some(Some(n))` for the last `n` blocks,
+/// `None` when it serves none of the probes or its head is unknown. Unlike
+/// `state_window`, any error counts as a refusal: our nodes answer pruned
+/// reads with an error (reth `-32603 state ... is pruned`), never `0x`, and a
+/// node we cannot read is left out rather than trusted with every block.
+fn own_window(url: &Url, net: &Network, timeout: u32) -> Option<Option<u64>> {
+    let head_body = r#"{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}"#;
+    let head = rpc(url, timeout, head_body, None)
+        .ok()
+        .and_then(|v| hex_result(&v).and_then(|h| u64::from_str_radix(&h[2..], 16).ok()))?;
+    let serves = |block: u64| {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":["{}","{}"]}}"#,
+            net.probe_contract,
+            block_tag(Some(block))
+        );
+        rpc(url, timeout, &body, Some(block))
+            .ok()
+            .is_some_and(|v| hex_result(&v).is_some())
+    };
+    if serves(1) {
+        return Some(None);
+    }
+    OWN_DEPTHS
+        .into_iter()
+        .find(|d| *d < head && serves(head - d))
+        .map(Some)
+}
+
+/// The state window to declare for a public node: `None` (no bound) when it
+/// serves the deepest probe or when the answer is unclear (a 429 or timeout is
+/// not a refusal), else the deepest depth it served, else 128 blocks. A depth is
+/// served only by non-empty probe-contract code: pruned nodes may answer `0x`.
+fn state_window(url: &Url, net: &Network, timeout: u32) -> Option<u64> {
+    let head_body = r#"{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}"#;
+    let head = rpc(url, timeout, head_body, None)
+        .ok()
+        .and_then(|v| hex_result(&v).and_then(|h| u64::from_str_radix(&h[2..], 16).ok()))?;
+    for depth in STATE_DEPTHS {
+        let old = head.saturating_sub(depth).max(1);
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"eth_getCode","params":["{}","{}"]}}"#,
+            net.probe_contract,
+            block_tag(Some(old))
+        );
+        match rpc(url, timeout, &body, Some(old)) {
+            Ok(v) if served_code(&v) => {
+                return (depth != STATE_DEPTHS[0]).then_some(depth);
+            }
+            Ok(_) | Err(Reason::NotArchive { .. } | Reason::Auth { .. }) => continue,
+            _ => return None,
+        }
+    }
+    Some(128)
+}
+
+fn served_code(v: &serde_json::Value) -> bool {
+    hex_result(v).is_some_and(|s| s.len() > 2)
+}
+
+/// Rejections worth a second chance when no public candidate passed: the node
+/// may recover. A wrong chain or wrong state never joins.
+fn transient(reason: &Reason) -> bool {
+    matches!(
+        reason,
+        Reason::Quota { .. } | Reason::Unreachable { .. } | Reason::Http { .. }
+    )
+}
+
+/// Selection policy for every network: healthy public upstreams ranked by
+/// latency, then every paid upstream at the TAIL. eRPC's retry walks this list
+/// in order, so a request reaches the paid key only after every public one has
+/// failed it. The stock policy would rank the paid key first (it is fastest)
+/// or drop it from the list while any public survives.
+const PROXY_POLICY: &[&str] = &[
+    "(upstreams, ctx) => upstreams",
+    "  .excludeTag('tier:paid')",
+    "  .removeCordoned()",
+    "  .excludeIf(all(samplesAbove(10), errorRateAbove(0.7)))",
+    "  .excludeIf(all(samplesAbove(10), throttleRateAbove(0.4)))",
+    "  .whenEmpty(() => upstreams.excludeTag('tier:paid'))",
+    "  .sortByScore(PREFER_FASTEST)",
+    "  .concat(upstreams.byTag('tier:paid'))",
+];
+
+/// Selection policy for a network that has our own node: the own node first
+/// while it is healthy, then the public list exactly as in `PROXY_POLICY`,
+/// then the paid key. The own node is never ranked by latency against the
+/// publics (a runner far from our box would otherwise prefer a public), and an
+/// own node that keeps refusing (the gate's 503 while the node lags, 429 over
+/// its rate limit) drops out by the same error and throttle rules.
+const OWN_POLICY: &[&str] = &[
+    "(upstreams, ctx) => upstreams",
+    "  .byTag('tier:own')",
+    "  .removeCordoned()",
+    "  .excludeIf(all(samplesAbove(10), errorRateAbove(0.7)))",
+    "  .excludeIf(all(samplesAbove(10), throttleRateAbove(0.4)))",
+    "  .concat(upstreams",
+    "    .excludeTag('tier:paid')",
+    "    .excludeTag('tier:own')",
+    "    .removeCordoned()",
+    "    .excludeIf(all(samplesAbove(10), errorRateAbove(0.7)))",
+    "    .excludeIf(all(samplesAbove(10), throttleRateAbove(0.4)))",
+    "    .whenEmpty(() => upstreams.excludeTag('tier:paid').excludeTag('tier:own'))",
+    "    .sortByScore(PREFER_FASTEST))",
+    "  .concat(upstreams.byTag('tier:paid'))",
+];
+
+/// Render the eRPC config. Pure, so the ordering and the knobs that keep
+/// traffic off the paid key are unit tested.
+///
+/// - one network attempt already sweeps every upstream in policy order, paid
+///   last. `maxAttempts: 2` allows one more sweep, 1s later, for a moment
+///   when every upstream failed at once; each sweep reaches the paid key at
+///   most once.
+/// - `retryEmpty` on, with no block-time delay. Its cap counts every
+///   missing-data or block-unavailable answer, each upstream a sweep skips
+///   for an old block included, so it is twice the upstream count: two full
+///   sweeps, matching `maxAttempts`. A cap of 2 stopped an old-block BSC
+///   `eth_getLogs` at the second recent-only public, before the paid key.
+///   Real empty answers
+///   (`0x` code, zero balance) stay accepted by eRPC's default
+///   `emptyResultAccept`, so they do not walk the list.
+/// - no hedge (it would race a second upstream, possibly the paid one).
+/// - `enforceHighestBlock` off: a public a few blocks behind is not retried.
+/// - paid upstreams get no shadow probes and a slow state poller.
+fn proxy_yaml(port: u16, nets: &[(&Network, Vec<Upstream>)]) -> String {
+    let q = |s: &str| serde_json::to_string(s).expect("string encodes");
+    let mut y = String::new();
+    y.push_str("logLevel: warn\n");
+    y.push_str(&format!(
+        "server:\n  httpHostV4: 127.0.0.1\n  httpPortV4: {port}\n  listenV6: false\n  maxTimeout: 300s\n"
+    ));
+    y.push_str(&format!(
+        "metrics:\n  enabled: true\n  hostV4: 127.0.0.1\n  port: {}\n  listenV6: false\n",
+        port + 1
+    ));
+    // In-run cache: a fork suite re-reads the same state from many forks.
+    y.push_str("database:\n  evmJsonRpcCache:\n    connectors:\n      - id: run\n        driver: memory\n        memory: { maxItems: 2000000, maxTotalSize: 4GB }\n    policies:\n");
+    for (finality, ttl) in [("finalized", "0"), ("unfinalized", "0"), ("realtime", "2s")] {
+        y.push_str(&format!(
+            "      - {{ network: \"*\", method: \"*\", finality: {finality}, empty: allow, connector: run, ttl: {ttl} }}\n"
+        ));
+    }
+    y.push_str("projects:\n  - id: main\n");
+    y.push_str("    upstreamDefaults:\n      failsafe:\n        - matchMethod: \"*\"\n          timeout: { duration: 10s }\n          retry: { maxAttempts: 1 }\n");
+    y.push_str("    networks:\n");
+    for (net, ups) in nets {
+        let cap = 2 * ups.len().max(1);
+        y.push_str(&format!(
+            "      - architecture: evm\n        evm: {{ chainId: {}, blockUnavailableDelayMultiplier: 0 }}\n",
+            net.chain_id
+        ));
+        y.push_str("        directiveDefaults: { retryEmpty: true, enforceHighestBlock: false }\n");
+        y.push_str(&format!(
+            "        failsafe:\n          - matchMethod: \"*\"\n            timeout: {{ duration: 120s }}\n            retry: {{ maxAttempts: 2, delay: 1s, emptyResultMaxAttempts: {cap}, emptyResultDelay: 0s }}\n"
+        ));
+        y.push_str("        selectionPolicy:\n          evalInterval: 1s\n          evalFunc: |\n");
+        let policy = if ups.iter().any(|u| u.tier == Tier::Own) {
+            OWN_POLICY
+        } else {
+            PROXY_POLICY
+        };
+        for line in policy {
+            y.push_str(&format!("            {line}\n"));
+        }
+    }
+    y.push_str("    upstreams:\n");
+    for (net, ups) in nets {
+        for u in ups {
+            y.push_str(&format!(
+                "      - id: {}\n        endpoint: {}\n",
+                u.id,
+                q(u.url.expose())
+            ));
+            let tag = match u.tier {
+                Tier::Own => "tier:own",
+                Tier::Public => "tier:public",
+                Tier::Paid => "tier:paid",
+            };
+            if u.tier == Tier::Paid {
+                y.push_str(&format!(
+                    "        tags: [\"{tag}\"]\n        routing: {{ probe: \"off\" }}\n        evm: {{ chainId: {}, statePollerInterval: 300s }}\n",
+                    net.chain_id
+                ));
+            } else if let Some(window) = u.window {
+                y.push_str(&format!(
+                    "        tags: [\"{tag}\"]\n        evm: {{ chainId: {}, blockAvailability: {{ lower: {{ latestBlockMinus: {window} }} }} }}\n",
+                    net.chain_id
+                ));
+            } else {
+                y.push_str(&format!(
+                    "        tags: [\"{tag}\"]\n        evm: {{ chainId: {} }}\n",
+                    net.chain_id
+                ));
+            }
+        }
+    }
+    y
+}
+
+/// Our own node for `net`, when the rpc-proxy action started the local auth
+/// forwarder for it (`RAINIX_RPC_OWN_<NETWORK>`, set only in jobs that can
+/// mint a GitHub OIDC token). It must report the right chain and serve some
+/// state; its window comes from `own_window`. Anything else leaves it out, and
+/// the network runs on the public and paid lists as before.
+fn own_upstream(net: &Network, timeout: u32) -> Option<Upstream> {
+    let raw = std::env::var(format!("RAINIX_RPC_OWN_{}", upper(net.key))).unwrap_or_default();
+    let url = Url(raw.trim().to_string());
+    if url.expose().is_empty() {
+        return None;
+    }
+    let chain = r#"{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}"#;
+    match rpc(&url, timeout, chain, None).map(|v| parse_chain_id(&v)) {
+        Ok(Some(got)) if got == net.chain_id => {}
+        Ok(Some(got)) => {
+            println!(
+                "::warning::rpc-proxy: {}: own node left out: {}",
+                net.key,
+                Reason::WrongChain {
+                    expected: net.chain_id,
+                    got
+                }
+            );
+            return None;
+        }
+        Ok(None) => {
+            println!(
+                "::warning::rpc-proxy: {}: own node left out: {}",
+                net.key,
+                Reason::BadResponse
+            );
+            return None;
+        }
+        Err(reason) => {
+            println!(
+                "::warning::rpc-proxy: {}: own node left out: {reason}",
+                net.key
+            );
+            return None;
+        }
+    }
+    let Some(window) = own_window(&url, net, timeout) else {
+        println!(
+            "::warning::rpc-proxy: {}: own node left out: it served no state probe",
+            net.key
+        );
+        return None;
+    };
+    match window {
+        Some(w) => println!(
+            "rpc-proxy: {}: own node serves the last {w} blocks only",
+            net.key
+        ),
+        None => println!("rpc-proxy: {}: own node serves full history", net.key),
+    }
+    Some(Upstream {
+        id: format!("{}-own-0", net.key),
+        url,
+        tier: Tier::Own,
+        window,
+    })
+}
+
+/// Proxy mode: instead of exporting one chosen URL per network, write an eRPC
+/// config that serves every demanded network from 127.0.0.1 with per-request
+/// failover, and export the local URL. Public candidates (variable, then
+/// defaults) are probed once, without the load burst, so a node that answers
+/// archive reads wrongly never joins; the secret's entries are appended last
+/// and never probed, so the probe spends nothing on the paid key.
+pub(crate) fn run_proxy(
+    root: &Path,
+    github_env: &Path,
+    config: &Path,
+    timeout: u32,
+    archive: bool,
+    port: u16,
+) {
+    let want = demanded(root);
+    let mut nets: Vec<(&Network, Vec<Upstream>)> = Vec::new();
+    let mut failed: Vec<&'static str> = Vec::new();
+    for net in NETWORKS {
+        if !want.contains(net.key) {
+            continue;
+        }
+        let secret_raw =
+            std::env::var(format!("RAINIX_RPC_SECRET_{}", upper(net.key))).unwrap_or_default();
+        let vars_raw =
+            std::env::var(format!("RAINIX_RPC_VARS_{}", upper(net.key))).unwrap_or_default();
+        let paid = parse_list(&secret_raw);
+        let publics: Vec<(Source, Url)> = pool(net, "", &vars_raw)
+            .into_iter()
+            .filter(|(_, u)| !paid.iter().any(|p| p == u.expose()))
+            .collect();
+        let own = own_upstream(net, timeout);
+        let configured = !publics.is_empty() || !paid.is_empty() || own.is_some();
+        let mut ups = Vec::new();
+        let mut rejected = Vec::new();
+        for (src, url) in &publics {
+            match probe(url, net, 1, timeout, archive, 0) {
+                Ok(()) => {
+                    // `probe` already read state at the network's archive
+                    // pin; a network with none gets the depth check here.
+                    let window = if archive && net.archive_blocks.is_empty() {
+                        state_window(url, net, timeout)
+                    } else {
+                        None
+                    };
+                    if let Some(w) = window {
+                        println!(
+                            "rpc-proxy: {}: {src} serves the last {w} blocks only",
+                            net.key
+                        );
+                    }
+                    ups.push(Upstream {
+                        id: format!("{}-{}", net.key, src.slug()),
+                        url: Url(url.expose().to_string()),
+                        tier: Tier::Public,
+                        window,
+                    })
+                }
+                Err(reason) => {
+                    println!("rpc-proxy: {}: {src} left out: {reason}", net.key);
+                    if transient(&reason) {
+                        rejected.push((*src, Url(url.expose().to_string())));
+                    }
+                }
+            }
+        }
+        if ups.is_empty() {
+            // Every public failed its one probe: keep the ones that failed
+            // for a reason that can pass (throttled, unreachable) rather than
+            // none, so they are still tried before the paid key.
+            println!(
+                "::warning::rpc-proxy: {}: no public candidate passed the probe; keeping {} transient failure(s)",
+                net.key,
+                rejected.len()
+            );
+            for (src, url) in rejected {
+                ups.push(Upstream {
+                    id: format!("{}-{}", net.key, src.slug()),
+                    url,
+                    tier: Tier::Public,
+                    window: None,
+                });
+            }
+        }
+        if let Some(o) = own {
+            ups.insert(0, o);
+        }
+        for (i, u) in paid.into_iter().enumerate() {
+            let url = Url(u);
+            // Defence in depth, as in `run`: the runner masks the secret, and
+            // this also covers a keyed URL that arrived through a variable.
+            println!("::add-mask::{}", url.expose());
+            // One eth_chainId per paid URL: a wrong-chain one is dropped, where
+            // eRPC would refuse to start. An error keeps it (it may recover).
+            let chain = r#"{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}"#;
+            if let Some(got) = rpc(&url, timeout, chain, None)
+                .ok()
+                .and_then(|v| parse_chain_id(&v))
+            {
+                if got != net.chain_id {
+                    println!(
+                        "::warning::rpc-proxy: {}: secret[{i}] dropped: {}",
+                        net.key,
+                        Reason::WrongChain {
+                            expected: net.chain_id,
+                            got
+                        }
+                    );
+                    continue;
+                }
+            }
+            ups.push(Upstream {
+                id: format!("{}-paid-{i}", net.key),
+                url,
+                tier: Tier::Paid,
+                window: None,
+            });
+        }
+        if ups.is_empty() {
+            if !configured {
+                println!(
+                    "rpc-proxy: {}: no candidates configured; leaving {} unset",
+                    net.key, net.env_name
+                );
+                continue;
+            }
+            eprintln!(
+                "::error::rpc-proxy: {}: every candidate was rejected (reasons above); \
+                 add a working URL to the {} secret (keyed) or variable (public, newline-separated).",
+                net.key, net.secret_name
+            );
+            failed.push(net.key);
+            continue;
+        }
+        let order: Vec<&str> = ups.iter().map(|u| u.id.as_str()).collect();
+        println!(
+            "rpc-proxy: {}: chain {} via {}",
+            net.key,
+            net.chain_id,
+            order.join(" > ")
+        );
+        nets.push((net, ups));
+    }
+
+    if !failed.is_empty() {
+        fail(&format!(
+            "rpc-proxy: no usable RPC endpoint for: {}",
+            failed.join(", ")
+        ));
+    }
+    if nets.is_empty() {
+        // No config at all: the action then skips downloading eRPC.
+        let _ = std::fs::remove_file(config);
+        println!("rpc-proxy: repo references no fork RPC env vars; nothing to serve");
+        return;
+    }
+    let yaml = proxy_yaml(port, &nets);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(config)
+            .unwrap_or_else(|e| fail(&format!("rpc-proxy: open {}: {e}", config.display())));
+        f.write_all(yaml.as_bytes())
+            .unwrap_or_else(|e| fail(&format!("rpc-proxy: write {}: {e}", config.display())));
+    }
+    for (net, _) in &nets {
+        let local = Url(format!("http://127.0.0.1:{port}/main/evm/{}", net.chain_id));
+        export(github_env, net.env_name, &local);
+        export(github_env, net.secret_name, &local);
+    }
+    println!("rpc-proxy: config written for {} network(s)", nets.len());
+}
+
 fn upper(key: &str) -> String {
     key.to_ascii_uppercase()
 }
@@ -754,6 +1592,152 @@ fn upper(key: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn proxy_net() -> &'static Network {
+        NETWORKS.iter().find(|n| n.key == "arbitrum").unwrap()
+    }
+
+    fn up(id: &str, url: &str, paid: bool) -> Upstream {
+        Upstream {
+            id: id.to_string(),
+            url: Url(url.to_string()),
+            tier: if paid { Tier::Paid } else { Tier::Public },
+            window: None,
+        }
+    }
+
+    fn own(id: &str, window: Option<u64>) -> Upstream {
+        Upstream {
+            id: id.to_string(),
+            url: Url("http://127.0.0.1:4002/arbitrum".to_string()),
+            tier: Tier::Own,
+            window,
+        }
+    }
+
+    #[test]
+    fn proxy_yaml_puts_own_node_first_and_paid_last() {
+        let ups = vec![
+            own("arbitrum-own-0", None),
+            up("arbitrum-default-0", "https://a.example", false),
+            up("arbitrum-paid-0", "https://paid.example/KEY", true),
+        ];
+        let y = proxy_yaml(4000, &[(proxy_net(), ups)]);
+        let o = y.find("id: arbitrum-own-0").unwrap();
+        let a = y.find("id: arbitrum-default-0").unwrap();
+        let p = y.find("id: arbitrum-paid-0").unwrap();
+        assert!(o < a && a < p);
+        assert!(y.contains("endpoint: \"http://127.0.0.1:4002/arbitrum\"\n        tags: [\"tier:own\"]\n        evm: { chainId: 42161 }\n"));
+        // The own tier leads the policy, ahead of the latency-sorted publics,
+        // and the publics never re-admit it.
+        let policy: String = OWN_POLICY.join("\n");
+        assert!(y.contains(&policy.replace('\n', "\n            ")));
+        let own_at = policy.find(".byTag('tier:own')").unwrap();
+        let public_at = policy.find(".excludeTag('tier:own')").unwrap();
+        let paid_at = policy
+            .rfind(".concat(upstreams.byTag('tier:paid'))")
+            .unwrap();
+        assert!(own_at < public_at && public_at < paid_at);
+        assert!(policy
+            .contains("whenEmpty(() => upstreams.excludeTag('tier:paid').excludeTag('tier:own'))"));
+    }
+
+    #[test]
+    fn proxy_yaml_keeps_the_public_policy_without_an_own_node() {
+        let y = proxy_yaml(
+            4000,
+            &[(
+                proxy_net(),
+                vec![up("arbitrum-default-0", "https://a.example", false)],
+            )],
+        );
+        assert!(!y.contains("tier:own"));
+        assert!(y.contains(&PROXY_POLICY.join("\n            ")));
+    }
+
+    #[test]
+    fn proxy_yaml_declares_the_own_node_window() {
+        let y = proxy_yaml(
+            4000,
+            &[(proxy_net(), vec![own("arbitrum-own-0", Some(10_000_000))])],
+        );
+        assert!(y.contains("tags: [\"tier:own\"]\n        evm: { chainId: 42161, blockAvailability: { lower: { latestBlockMinus: 10000000 } } }"));
+    }
+
+    #[test]
+    fn proxy_yaml_puts_paid_last_and_caps_sweeps() {
+        let ups = vec![
+            up("arbitrum-default-0", "https://a.example", false),
+            up("arbitrum-default-1", "https://b.example", false),
+            up("arbitrum-paid-0", "https://paid.example/KEY", true),
+        ];
+        let y = proxy_yaml(4000, &[(proxy_net(), ups)]);
+        let a = y.find("id: arbitrum-default-0").unwrap();
+        let b = y.find("id: arbitrum-default-1").unwrap();
+        let p = y.find("id: arbitrum-paid-0").unwrap();
+        assert!(a < b && b < p, "registry order is public first, paid last");
+        assert!(y.contains(
+            "retry: { maxAttempts: 2, delay: 1s, emptyResultMaxAttempts: 6, emptyResultDelay: 0s }"
+        ));
+        assert!(y.contains("directiveDefaults: { retryEmpty: true, enforceHighestBlock: false }"));
+        assert!(y.contains("selectionPolicy:\n          evalInterval: 1s\n          evalFunc: |\n"));
+        assert!(y.contains(".concat(upstreams.byTag('tier:paid'))"));
+        assert!(!y.contains("hedge"), "no hedge: it could race the paid key");
+        assert!(y.contains("endpoint: \"https://paid.example/KEY\"\n        tags: [\"tier:paid\"]\n        routing: { probe: \"off\" }"));
+        assert!(y.contains("httpHostV4: 127.0.0.1\n  httpPortV4: 4000"));
+        assert!(y.contains("port: 4001"));
+    }
+
+    #[test]
+    fn proxy_yaml_without_paid_has_no_paid_tier_upstream() {
+        let y = proxy_yaml(
+            4000,
+            &[(
+                proxy_net(),
+                vec![up("arbitrum-default-0", "https://a.example", false)],
+            )],
+        );
+        assert!(!y.contains("tags: [\"tier:paid\"]"));
+    }
+
+    #[test]
+    fn proxy_yaml_marks_recent_only_publics() {
+        let mut recent = up("arbitrum-variable-0", "https://r.example", false);
+        recent.window = Some(10_000);
+        let y = proxy_yaml(4000, &[(proxy_net(), vec![recent])]);
+        assert!(y.contains("blockAvailability: { lower: { latestBlockMinus: 10000 } }"));
+    }
+
+    #[test]
+    fn only_transient_rejections_get_a_second_chance() {
+        assert!(transient(&Reason::Quota { code: 429 }));
+        assert!(transient(&Reason::Unreachable { curl_exit: 28 }));
+        assert!(transient(&Reason::Http { status: 503 }));
+        assert!(!transient(&Reason::WrongChain {
+            expected: 1,
+            got: 2
+        }));
+        assert!(!transient(&Reason::NotArchive {
+            code: -32000,
+            block: 1
+        }));
+        assert!(!transient(&Reason::BadResponse));
+    }
+
+    #[test]
+    fn proxy_yaml_quotes_urls() {
+        let y = proxy_yaml(
+            4000,
+            &[(proxy_net(), vec![up("x", "https://a.example/#: y", false)])],
+        );
+        assert!(y.contains("endpoint: \"https://a.example/#: y\""));
+    }
+
+    #[test]
+    fn source_slug_is_an_id_fragment() {
+        assert_eq!(Source::Default(2).slug(), "default-2");
+        assert_eq!(Source::Variable(0).slug(), "variable-0");
+    }
 
     #[test]
     fn url_never_formats_its_value() {
@@ -1047,28 +2031,221 @@ mod tests {
         }
     }
 
+    /// An endpoint a real suite measured as shedding requests must not be the
+    /// FIRST default, because first is what a repo with no secret and no
+    /// variable gets. The probe scores these equal to the ones that carry the
+    /// load, so nothing else in this file holds the order the measurement
+    /// bought.
     #[test]
-    fn env_names_are_not_substrings_of_each_other() {
-        // The demand scan is a substring match, so BASE_RPC_URL must not match
-        // a repo that only mentions BASE_SEPOLIA_RPC_URL.
+    fn an_endpoint_a_suite_measured_as_rate_limiting_is_not_tried_first() {
+        for (key, shed) in [
+            ("arbitrum", "https://arb-pokt.nodies.app"),
+            ("base", "https://base-pokt.nodies.app"),
+            ("ethereum", "https://eth-pokt.nodies.app"),
+            ("robinhood", "https://rpc.mainnet.chain.robinhood.com"),
+        ] {
+            let net = net(key);
+            assert!(
+                net.defaults.contains(&shed),
+                "{key}: {shed} is no longer a candidate; drop this row too"
+            );
+            assert_ne!(net.defaults[0], shed, "{key}: {shed} is first again");
+        }
+    }
+
+    #[test]
+    fn no_network_name_is_a_whole_word_mention_inside_another() {
+        // This assertion used to be "no name is a SUBSTRING of another", which
+        // held only while no network nested inside another. `sepolia` breaks
+        // that literally — SEPOLIA_RPC_URL is a substring of
+        // BASE_SEPOLIA_RPC_URL — and the table needs both names, so the scan
+        // matches on identifier boundaries instead (`mentions`).
+        //
+        // The invariant that actually protects the demand scan is therefore the
+        // boundary one: no network's name may match as a WHOLE WORD inside
+        // another's, or a repo mentioning only the longer name would demand
+        // both networks and be failed by a probe for a chain it never touches.
         for a in NETWORKS {
             for b in NETWORKS {
                 if a.key != b.key {
                     assert!(
-                        !b.env_name.contains(a.env_name),
-                        "{} contains {}",
+                        !mentions(b.env_name, a.env_name),
+                        "{} matches {} as a whole word",
                         b.env_name,
                         a.env_name
                     );
                     assert!(
-                        !b.secret_name.contains(a.secret_name),
-                        "{} contains {}",
+                        !mentions(b.secret_name, a.secret_name),
+                        "{} matches {} as a whole word",
                         b.secret_name,
                         a.secret_name
                     );
                 }
             }
         }
+        // Guard against this test quietly becoming vacuous: the raw substring
+        // nesting it was weakened FROM is real and still in the table, so
+        // dropping the boundary rule would make `base_sepolia` match `sepolia`.
+        assert!(net("base_sepolia")
+            .env_name
+            .contains(net("sepolia").env_name));
+    }
+
+    #[test]
+    fn mentions_requires_identifier_boundaries() {
+        // The nesting that forced the rule.
+        assert!(!mentions("BASE_SEPOLIA_RPC_URL", "SEPOLIA_RPC_URL"));
+        assert!(mentions("BASE_SEPOLIA_RPC_URL", "BASE_SEPOLIA_RPC_URL"));
+        // Every punctuation a real reference is wrapped in still matches.
+        assert!(mentions("${SEPOLIA_RPC_URL}", "SEPOLIA_RPC_URL"));
+        assert!(mentions(
+            "vm.envString(\"SEPOLIA_RPC_URL\")",
+            "SEPOLIA_RPC_URL"
+        ));
+        assert!(mentions("SEPOLIA_RPC_URL=https://x", "SEPOLIA_RPC_URL"));
+        assert!(mentions("  SEPOLIA_RPC_URL\n", "SEPOLIA_RPC_URL"));
+        // Start and end of input are boundaries.
+        assert!(mentions("SEPOLIA_RPC_URL", "SEPOLIA_RPC_URL"));
+        // Adjacent identifier bytes on either side are not.
+        assert!(!mentions("MY_SEPOLIA_RPC_URL", "SEPOLIA_RPC_URL"));
+        assert!(!mentions("SEPOLIA_RPC_URL2", "SEPOLIA_RPC_URL"));
+        assert!(!mentions("XSEPOLIA_RPC_URLX", "SEPOLIA_RPC_URL"));
+        // A later valid occurrence still counts when an earlier one is nested.
+        assert!(mentions(
+            "BASE_SEPOLIA_RPC_URL and ${SEPOLIA_RPC_URL}",
+            "SEPOLIA_RPC_URL"
+        ));
+        assert!(!mentions("", "SEPOLIA_RPC_URL"));
+    }
+
+    #[test]
+    fn sepolia_is_modelled_so_its_secret_is_consumed() {
+        // rainlanguage/rainix#340: the RPC_URL_SEPOLIA_FORK org secret existed
+        // with no table entry, so it was never scanned, probed or exported.
+        let n = net("sepolia");
+        assert_eq!(n.chain_id, 11155111);
+        assert_eq!(n.env_name, "SEPOLIA_RPC_URL");
+        assert_eq!(n.secret_name, "RPC_URL_SEPOLIA_FORK");
+        // Distinct from Base Sepolia in every field that identifies a network.
+        let b = net("base_sepolia");
+        assert_ne!(n.chain_id, b.chain_id);
+        assert_ne!(n.probe_contract, b.probe_contract);
+        assert!(!n.defaults.is_empty());
+    }
+
+    #[test]
+    fn ethereum_prefers_the_endpoints_that_survived_ci() {
+        // rainlanguage/rainix#340 demoted eth-pokt.nodies.app: it passes a
+        // light probe from CI and then 408s under fork load. The burst check is
+        // what actually protects the selection, but the declared preference
+        // still must not LEAD with an endpoint that is known to fail under
+        // sustained load from some vantage point — which, on 2026-08-20
+        // measurement, is true of both pokt (from CI) and tenderly (from here).
+        // eth.drpc.org is the only one with no evidence against it either way.
+        let d = net("ethereum").defaults;
+        assert_eq!(d.last(), Some(&"https://eth-pokt.nodies.app"));
+        assert_eq!(d[0], "https://eth.drpc.org");
+        assert_eq!(d.len(), 3);
+    }
+
+    #[test]
+    fn error_fields_reads_every_wire_shape_seen_in_the_wild() {
+        // The spec envelope (tenderly, HTTP 429).
+        assert_eq!(
+            error_fields(&json!({"error": {"code": -32005, "message": "rate limit exceeded"}})),
+            Some((-32005, "rate limit exceeded"))
+        );
+        // `error` as a bare STRING, served with HTTP 200 (1rpc.io). Unhandled,
+        // this is a throttle that looks exactly like a healthy response.
+        assert_eq!(
+            error_fields(&json!({"error": "cu limit exceeded", "path": "/eth-sepolia"})),
+            Some((0, "cu limit exceeded"))
+        );
+        // No envelope; the fields sit at the top level (drpc, HTTP 408).
+        assert_eq!(
+            error_fields(&json!({"message": "Request timeout on the free plan", "code": 30})),
+            Some((30, "Request timeout on the free plan"))
+        );
+        // Missing pieces degrade to the "no code / no message" discriminants
+        // rather than losing the error.
+        assert_eq!(
+            error_fields(&json!({"error": {"message": "boom"}})),
+            Some((0, "boom"))
+        );
+        assert_eq!(
+            error_fields(&json!({"error": {"code": -1}})),
+            Some((-1, ""))
+        );
+    }
+
+    #[test]
+    fn error_fields_never_fires_on_a_healthy_response() {
+        assert_eq!(error_fields(&json!({"result": "0x1"})), None);
+        // A `message` beside a real `result` is not an error — only a top-level
+        // message with NO result is.
+        assert_eq!(
+            error_fields(&json!({"result": "0x1", "message": "ok", "code": 0})),
+            None
+        );
+        assert_eq!(error_fields(&json!({})), None);
+        assert_eq!(error_fields(&json!({"code": 30})), None);
+        // An explicit `"error": null` beside a real result. serde_json's `get`
+        // returns `Some(Value::Null)` here, so an unfiltered read would default
+        // code/message to 0/"" and reject a healthy endpoint as RpcError{0}.
+        assert_eq!(error_fields(&json!({"result": "0x1", "error": null})), None);
+        // The same null with no result at all is still not an error envelope.
+        assert_eq!(error_fields(&json!({"error": null})), None);
+    }
+
+    #[test]
+    fn http_429_is_a_quota_rejection_even_with_an_unparseable_body() {
+        // An HTML rate-limit page carries no JSON to classify, but 429 means
+        // rate limited by definition and that is the class this whole
+        // subcommand routes around.
+        assert_eq!(http_reason(429), Reason::Quota { code: 0 });
+        assert_eq!(http_reason(500), Reason::Http { status: 500 });
+        assert_eq!(http_reason(404), Reason::Http { status: 404 });
+        assert_eq!(http_reason(521), Reason::Http { status: 521 });
+        // Below 400 with a body we could not parse is malformed, not an HTTP
+        // failure — the 200-with-an-error-body case.
+        assert_eq!(http_reason(200), Reason::BadResponse);
+    }
+
+    #[test]
+    fn burst_rejects_only_a_throttled_majority() {
+        let q = Some(Reason::Quota { code: 30 });
+        // Clean burst.
+        assert_eq!(burst_verdict(&[None, None, None, None]), None);
+        // A minority of throttled requests is tolerated: every healthy public
+        // endpoint sheds the occasional one, and rejecting on that would make
+        // the preflight flakier than the outage it prevents.
+        assert_eq!(burst_verdict(&[q, None, None, None]), None);
+        // Exactly half is still not a majority.
+        assert_eq!(burst_verdict(&[q, q, None, None]), None);
+        // A majority is a rejection, and it reports the throttle reason.
+        assert_eq!(
+            burst_verdict(&[q, q, q, None]),
+            Some(Reason::Quota { code: 30 })
+        );
+        assert_eq!(burst_verdict(&[q, q]), Some(Reason::Quota { code: 30 }));
+    }
+
+    #[test]
+    fn burst_ignores_failures_that_are_not_throttling() {
+        // Correctness is settled by the sequential phase; the burst judges load
+        // and nothing else. A transient timeout inside a wide burst must not
+        // reject an endpoint that just passed every correctness check.
+        let boom = Some(Reason::Unreachable { curl_exit: 28 });
+        assert_eq!(burst_verdict(&[boom, boom, boom, boom]), None);
+        assert_eq!(burst_verdict(&[Some(Reason::BadResponse); 4]), None);
+        // Mixed: throttling is a minority of the burst even though most
+        // requests failed for other reasons.
+        assert_eq!(
+            burst_verdict(&[Some(Reason::Quota { code: 1 }), boom, boom, boom]),
+            None
+        );
+        // An empty burst (--burst 0) disables the check.
+        assert_eq!(burst_verdict(&[]), None);
     }
 
     #[test]
@@ -1126,7 +2303,88 @@ mod tests {
         // arbitrum must not count.
         assert!(!got.contains("base"));
         assert!(!got.contains("arbitrum"));
+        // Nor may it drag SEPOLIA in. BASE_SEPOLIA_RPC_URL literally contains
+        // SEPOLIA_RPC_URL, so under the old substring scan this repo — and most
+        // of the org — would have demanded a network it never touches, and been
+        // failed by a probe for it.
+        assert!(!got.contains("sepolia"));
         assert_eq!(got.len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn plan_gating_is_a_quota_rejection_not_a_pruning_node() {
+        // Live from https://sepolia.drpc.org today: a free-plan gate, HTTP 400.
+        // The message contains "is not available", which the archive arm also
+        // matches — so the plan arm has to win, or a billing wall is reported
+        // as a pruning node and the actionable fact is lost.
+        assert_eq!(
+            classify(
+                35,
+                "chain is not available on free plan, please upgrade to paid plan",
+                Some(38_000_000)
+            ),
+            Reason::Quota { code: 35 }
+        );
+    }
+
+    #[test]
+    fn free_plan_throttle_wording_is_quota() {
+        // The body rainix#340 captured off eth-pokt.nodies.app under fork load.
+        assert_eq!(
+            classify(
+                30,
+                "Request timeout on the free plan, please upgrade to paid plan",
+                None
+            ),
+            Reason::Quota { code: 30 }
+        );
+        // Live from https://1rpc.io/sepolia under a 16-way burst.
+        assert_eq!(
+            classify(0, "cu limit exceeded; Method \"eth_call\" is not available for unregistered accounts. Please register", None),
+            Reason::Quota { code: 0 }
+        );
+        // Live from https://eth.drpc.org under an 8-way burst.
+        assert_eq!(
+            classify(
+                15,
+                "You reached Public endpoint rate limit, please upgrade to paid plan",
+                None
+            ),
+            Reason::Quota { code: 15 }
+        );
+        // The same drpc body cut to the half that names the plan — the shape it
+        // arrives in when the provider omits the remedy clause, and the exact
+        // string `error_fields` is tested against above.
+        //
+        // Every other case here says "upgrade to paid plan" as well, so all of
+        // them stay quota on the strength of those two needles alone and NONE
+        // of them pins "free plan". This one carries no "upgrade to", no "paid
+        // plan", no "quota", no "rate limit" and no "exceeded": strike the
+        // "free plan" needle and it falls all the way through to a bare
+        // RpcError, which reports a billing wall as an unexplained failure and
+        // fails the network over for no stated reason. That makes this the one
+        // case that fails when the needle is removed.
+        assert_eq!(
+            classify(30, "Request timeout on the free plan", None),
+            Reason::Quota { code: 30 }
+        );
+    }
+
+    #[test]
+    fn served_code_is_true_for_nonempty_hex_bytecode() {
+        assert!(served_code(&json!("0x60806040")));
+    }
+
+    #[test]
+    fn served_code_is_false_for_empty_bytecode() {
+        assert!(!served_code(&json!("0x")));
+    }
+
+    #[test]
+    fn served_code_is_false_for_non_hex_results() {
+        assert!(!served_code(&json!(null)));
+        assert!(!served_code(&json!(123)));
+        assert!(!served_code(&json!("6080")));
     }
 }

@@ -1,4 +1,14 @@
 name: rainix-autopublish
+# Merge-driven publish for LIBRARY repos — Soldeer, crates.io, npm, or any
+# combination. The counterpart to rainix-tag-release's tag-driven publish for
+# DEPLOY repos.
+#
+# What a consumer maintainer is bound by — which repo kind uses which workflow,
+# how the publish version is derived, what a `next-v` intent tag does and when
+# one is required, why foundry.toml carries no version, and the tag namespaces —
+# is the rainix README's "Release lifecycle" section. That is the one statement
+# of the contract, so this file does not restate it; the comments here are why
+# each step is written the way it is.
 on:
   workflow_call:
     inputs:
@@ -19,24 +29,32 @@ on:
         type: string
         default: patch
       npm-package:
-        description: optional npm package name (e.g. @rainlanguage/float). When set, the workflow also detects/bumps/publishes an npm package alongside the crate(s).
+        description: >-
+          optional npm package name (e.g. @rainlanguage/float). When set, the workflow also detects/bumps/publishes an npm package alongside the crate(s). Publishing authenticates via npm OIDC trusted publishing (the mechanism raindex already uses), NOT a long-lived token, which requires per caller: (1) the caller's job that `uses:` this workflow must grant `permissions: {id-token: write, contents: write}` — a called workflow can only downgrade the caller's token, never elevate it, so this workflow's own permission block is not enough on its own; (2) the package's settings on npmjs.com must carry a GitHub Actions Trusted Publisher entry naming the CALLER's org/repo and the CALLER's workflow FILENAME (npm validates the top-level workflow of the run, not this reusable file); (3) the package.json `repository.url` must match the caller repo — provenance is generated automatically and mismatches 422. Only the FIRST-EVER publish of a package still uses NPM_PUBLISH_PRIVATE_TOKEN, because npmjs.com only lets a Trusted Publisher be configured on a package that already exists.
         required: false
         type: string
         default: ''
+      npm-package-dir:
+        description: >-
+          directory of the npm package named by `npm-package`, relative to the caller repo root (default the root). Every npm step — change detection, version bump, pack and publish — runs in it, and the bump commits that directory's package.json and package-lock.json.
+        required: false
+        type: string
+        default: '.'
       soldeer-package:
         description: >-
-          optional Soldeer registry package name (e.g. rain-erc). When set, the workflow runs the next-version release lifecycle: `[package].version` is the NEXT, in-development version (not yet on the registry). On a content change vs the published revision it publishes that version and bumps `[package].version` to the next, in one merge-driven process — no manual version bump. The bump does NOT generate per-release artifacts: a version's deploy-pin snapshot is built and committed by the PR that defines that version's content, so a next-version slot never carries a placeholder snapshot on main (main snapshots are frozen constants consumers pin against).
+          optional Soldeer registry package name (e.g. rain-erc). When set, the workflow publishes to the Soldeer registry on a content change vs the newest published revision, tags `sol-v<version>` and creates a GitHub release. How the version is derived, what a `next-v<x.y.z>` intent tag does, why foundry.toml carries no release metadata, and why nothing is committed or pushed to the consumer branch: rainix README, "Release lifecycle".
         required: false
         type: string
         default: ''
       soldeer-generate-cmd:
         description: >-
-          DEPRECATED / no-op. The version bump no longer generates per-release artifacts — a version's deploy-pin snapshot is built and committed by the PR that defines that version's content, never pre-generated onto main at bump time. Retained only so existing callers that still pass it do not error; it is ignored and will be removed. Consumers should drop it (and instead build snapshots in the PR, e.g. a pre-commit hook or a CI regenerate-and-verify check).
+          DEPRECATED / no-op. Publishing does not generate per-release artifacts — a version's deploy-pin snapshot is built and committed by the PR that defines that version's content, never generated onto main by this workflow. Retained only so existing callers that still pass it do not error; it is ignored and will be removed. Consumers should drop it (and instead build snapshots in the PR, e.g. a pre-commit hook or a CI regenerate-and-verify check).
         required: false
         type: string
         default: ''
     secrets:
-      PUBLISH_PRIVATE_KEY:
+      AUTOPUBLISH_SSH_DEPLOY_KEY:
+        description: GitHub SSH deploy key with write access to the caller repo (not an EVM key).
         required: false
       CI_GIT_EMAIL:
         required: false
@@ -48,15 +66,35 @@ on:
         required: false
       SOLDEER_API_TOKEN:
         required: false
+      CACHIX_AUTH_TOKEN:
+        required: false
 env:
-  RAINIX_SHA: 53e96a7d0a97d7c7c75c3b2412521324776fdac6
+  RAINIX_SHA: f8f346d6391f6c770edc31ddaa31d5a2a1b331e2
 jobs:
   release:
     if: ${{ !startsWith(github.event.head_commit.message, 'Package Release') }}
     runs-on: ubuntu-latest
+    # Serialize publish runs per caller repo + ref + soldeer package: without
+    # this, near-simultaneous pushes both derive the same registry version and
+    # the loser dies on Soldeer's duplicate rejection (harmless — no branch
+    # writes — but a red run). Job-level concurrency inside a called workflow
+    # is honored by GitHub (workflow-level would be ignored), so this covers
+    # consumers whose caller has no concurrency group of its own; callers that
+    # do carry one (e.g. a `package-release-<ref>` group) just serialize twice
+    # under distinct group names, which composes safely.
+    # cancel-in-progress false: a running publish is never killed mid-flight;
+    # a superseded PENDING job is replaced by the newest queued one, whose
+    # checkout contains everything the superseded push contained.
+    concurrency:
+      group: rainix-autopublish-${{ github.repository }}-${{ github.ref }}-${{ inputs.soldeer-package }}
+      cancel-in-progress: false
     permissions:
       id-token: write
       contents: write
+      # The commit-CI gate reads this repository's workflow runs. A caller
+      # job with an explicit `permissions:` block on its `uses:` job must
+      # include `actions: read` there; a caller with no block needs nothing.
+      actions: read
     steps:
       # This job needs a deploy-key (ssh-key) checkout, so it runs the shared
       # `checkout` composite itself with the key, then calls the nix+cachix
@@ -65,12 +103,19 @@ jobs:
       # qualified ref: a bare `./` would resolve against the calling repo.
       - uses: rainlanguage/rainix/.github/actions/checkout@main
         with:
-          # PUBLISH_PRIVATE_KEY is a deploy key whose push events trigger
-          # downstream workflows (unlike GITHUB_TOKEN pushes which don't).
+          # AUTOPUBLISH_SSH_DEPLOY_KEY is a GitHub SSH deploy key with write
+          # access to the caller repo; its push events trigger downstream
+          # workflows (unlike GITHUB_TOKEN pushes which don't).
           # If the consumer hasn't set it, ssh-key is empty and checkout
           # falls back to GITHUB_TOKEN over HTTPS — pushes still succeed,
           # they just won't trigger tag-listening workflows.
-          ssh-key: ${{ secrets.PUBLISH_PRIVATE_KEY }}
+          ssh-key: ${{ secrets.AUTOPUBLISH_SSH_DEPLOY_KEY }}
+          # Full history + tags: the soldeer gate derives version intent from
+          # next-v tags merged into the pushed head (`git tag --merged HEAD`),
+          # which needs the tags AND the ancestry to judge reachability. The
+          # gate refuses to run on a shallow checkout rather than silently
+          # missing an intent tag.
+          fetch-depth: '0'
       - uses: rainlanguage/rainix/.github/actions/nix-cachix-setup@main
         with:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -160,6 +205,7 @@ jobs:
       - name: NPM hashes
         if: ${{ inputs.npm-package != '' }}
         id: npm
+        working-directory: ${{ inputs.npm-package-dir }}
         run: |
           nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#rust-node-shell -c bash -c '
             OLD=$(npm view ${{ inputs.npm-package }}@latest dist.shasum 2>/dev/null || echo "none")
@@ -169,21 +215,23 @@ jobs:
             echo "new=$NEW" >> $GITHUB_OUTPUT
             if [ "$OLD" = "$NEW" ]; then echo "changed=false" >> $GITHUB_OUTPUT; else echo "changed=true" >> $GITHUB_OUTPUT; fi
           '
-      # Soldeer content gate (next-version lifecycle). `[package].version` is the
-      # NEXT, unpublished version. `rainix-static soldeer-gate` compares the
+      # Soldeer content gate. `rainix-static soldeer-gate` compares the
       # NORMALIZED content of what `forge soldeer push --dry-run` would upload
-      # against the latest published revision, hashing SOURCE ONLY — everything
+      # against the newest published revision, hashing SOURCE ONLY — everything
       # under `src/generated/` (the per-release `<tag>/` snapshots and generated
       # aliasing libs) is excluded, since it is derived from source and a fresh
       # `<tag>/` dir appears every release, which would otherwise flag "changed"
       # on every merge and republish identical bytecode forever; foundry.toml's
-      # version line is blanked so a bump alone is never a content change. It
-      # fetches the registry + published zip, enforces the next-version invariant
-      # (the in-dev version must be AHEAD of what is published — else a prior
-      # run's failed bump-push is caught loud, not silently re-published), and
-      # emits changed / version / next. The gate logic is Rust, not inline bash
-      # or Python (rainix-static/src/main.rs); the workflow just runs it inside
-      # sol-shell, where forge and curl are on PATH.
+      # `[external.package]` / legacy `[package]` release-metadata section (and
+      # the comment block attached above it) is excluded from the hash, so
+      # carrying, editing, or deleting that section is never a content change.
+      # It derives the publish version as max(patch_bump(newest published),
+      # newest next-v intent tag merged into HEAD) under semver ordering — a
+      # first publish (no revisions yet) requires a next-v tag as the explicit
+      # seed, and a malformed next-v tag is a loud error — and emits
+      # changed / version. The gate logic is Rust, not inline bash or Python
+      # (rainix-static/src/main.rs); the workflow just runs it inside
+      # sol-shell, where forge, curl and git are on PATH.
       - name: Soldeer content gate
         if: ${{ inputs.soldeer-package != '' }}
         id: soldeer
@@ -198,6 +246,18 @@ jobs:
             rainix-static soldeer-gate \
             --package "$SOLDEER_PACKAGE" \
             --github-output "$GITHUB_OUTPUT"
+      # Publish gate on this commit's own CI (rainlanguage/rainix#326): the
+      # caller's test workflows race this run on the same push, so nothing
+      # bumps, tags, or publishes until every other workflow run on
+      # github.sha is green (semantics: rainix-static/src/ci_gate.rs). Gated
+      # on the change outputs so a no-op push skips the wait. `nix run`, no
+      # dev shell: the wrapped binary carries its own curl + CA bundle, so
+      # all callers pay only the small rainix-static closure.
+      - name: Gate on commit CI
+        if: ${{ steps.cargo.outputs.changed == 'true' || steps.npm.outputs.changed == 'true' || steps.soldeer.outputs.changed == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: nix run github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#rainix-static -- ci-gate
       # Run the test suite only when something is actually going to publish. The
       # change gates above are cheap (cargo package --no-verify + a hash compare,
       # an npm/soldeer version lookup); the full workspace test is the expensive
@@ -227,60 +287,62 @@ jobs:
           git commit --amend -m "Package Release: cargo version bump ($CRATES)"
       - name: Bump NPM version
         if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' }}
+        working-directory: ${{ inputs.npm-package-dir }}
         run: |
           NEW=$(nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#rust-node-shell -c npm version patch --no-git-tag-version)
           echo "NPM_VERSION=$NEW" >> $GITHUB_ENV
           git add package.json package-lock.json
           git commit -m "Package Release npm-${NEW}"
-      # Publish the CURRENT in-dev version (steps.soldeer.outputs.version) from
-      # the PRE-bump tree, so the package's contents match the version it is
-      # published under. Runs before the version bump below (which edits
-      # foundry.toml). If the later bump-commit push fails after this publishes,
-      # the next run's stale-toml guard fails loud with a clear action (bump the
-      # version).
+      # Publish the gate-derived version (steps.soldeer.outputs.version). The
+      # version lives in the push spec only: foundry.toml is not read for
+      # release metadata and not rewritten — the uploaded zip carries whatever
+      # foundry.toml the repo has.
       - name: Publish to Soldeer
         if: ${{ inputs.soldeer-package != '' && steps.soldeer.outputs.changed == 'true' }}
         env:
           SOLDEER_API_TOKEN: ${{ secrets.SOLDEER_API_TOKEN }}
           SOLDEER_PACKAGE: ${{ inputs.soldeer-package }}
           SOLDEER_VERSION: ${{ steps.soldeer.outputs.version }}
-        run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge soldeer push "$SOLDEER_PACKAGE~$SOLDEER_VERSION"
-      # Bump [package].version to the next unpublished version and commit it as
-      # one "Package Release" (the prefix makes the job-level skip guard ignore
-      # the push this triggers). The bump does NOT generate per-release
-      # artifacts: a version's deploy-pin snapshot is built and committed by the
-      # PR that defines that version's content. So the next-version slot never
-      # carries a placeholder snapshot on main that a later PR would have to
-      # rewrite — snapshots on main are frozen constants that consumers pin
-      # against, and must never change. The bump is content-neutral (the version
-      # line is blanked in the change-gate hash) and leaves the deploy lib
-      # aliasing the last published tag, so main stays green until a PR builds the
-      # next version's snapshot.
-      - name: Bump Soldeer version
-        if: ${{ inputs.soldeer-package != '' && steps.soldeer.outputs.changed == 'true' }}
-        # Pass interpolations through env, never into the shell script directly
-        # (avoids GitHub Actions template injection).
-        env:
-          SOLDEER_PACKAGE: ${{ inputs.soldeer-package }}
-          NEXT: ${{ steps.soldeer.outputs.next }}
         run: |
           set -euo pipefail
-          sed -i -E "0,/^version[[:space:]]*=.*/s//version = \"$NEXT\"/" foundry.toml
-          # --no-verify: an automated version bump must not be gated on the repo's
-          # pre-commit hooks.
-          git commit --no-verify foundry.toml -m "Package Release: soldeer $SOLDEER_PACKAGE $NEXT"
-      # Tag + push everything in one shot. cargo tags are namespaced
-      # <crate>-v<version>; rebase onto any concurrent push first (only the
-      # shared Cargo.lock is expected to conflict).
+          nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge soldeer push "$SOLDEER_PACKAGE~$SOLDEER_VERSION"
+      # Tag the published content — the commit that triggered this run — and
+      # push ONLY the tag ref. Deliberately decoupled from any branch push:
+      # consumer mains are commonly branch-protected, and the sol-v tag +
+      # release must not depend on a branch push being allowed. There is no
+      # soldeer bump commit at all; the branch is never written.
+      - name: Tag Soldeer release
+        if: ${{ inputs.soldeer-package != '' && steps.soldeer.outputs.changed == 'true' }}
+        env:
+          SOLDEER_VERSION: ${{ steps.soldeer.outputs.version }}
+        run: |
+          set -euo pipefail
+          git tag "sol-v$SOLDEER_VERSION" "${{ github.sha }}"
+          git push origin "refs/tags/sol-v$SOLDEER_VERSION"
+      # The soldeer GitHub release rides directly on the tag above, before any
+      # branch push, for the same decoupling reason.
+      - name: GitHub Release (soldeer)
+        if: ${{ inputs.soldeer-package != '' && steps.soldeer.outputs.changed == 'true' }}
+        uses: rainlanguage/rainix/.github/actions/gh-release@main
+        with:
+          tag-name: sol-v${{ steps.soldeer.outputs.version }}
+          name: Soldeer Release sol-v${{ steps.soldeer.outputs.version }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      # Tag + push the cargo/npm release commits in one shot. cargo tags are
+      # namespaced <crate>-v<version>; rebase onto any concurrent push first
+      # (only the shared Cargo.lock is expected to conflict). Soldeer is absent
+      # here on purpose: it never creates a commit, and its tag is pushed by
+      # its own step above.
       - name: Tag and push
-        if: ${{ steps.cargo.outputs.changed == 'true' || steps.npm.outputs.changed == 'true' || steps.soldeer.outputs.changed == 'true' }}
+        if: ${{ steps.cargo.outputs.changed == 'true' || steps.npm.outputs.changed == 'true' }}
         run: |
           set -euo pipefail
           git fetch origin
           # Entering the devShell can rewrite generated tracked files (e.g. a
-          # nix-store pre-commit-config symlink), dirtying the tree. The release
-          # commit is already made, so restore any such leftovers before the
-          # rebase, or it aborts with "cannot rebase: You have unstaged changes".
+          # nix-store pre-commit-config symlink), which dirties the tree. The
+          # release commit is already made, so restore all such leftovers
+          # before the rebase, or it aborts with "cannot rebase: You have
+          # unstaged changes".
           git checkout -- .
           if ! git rebase "origin/${{ github.ref_name }}"; then
             if [ -n "${{ inputs.crates }}" ] || [ -n "${{ inputs.crate }}" ]; then
@@ -300,12 +362,12 @@ jobs:
             done
           fi
           if [ -n "${{ env.NPM_VERSION }}" ]; then git tag npm-${{ env.NPM_VERSION }}; fi
-          if [ "${{ steps.soldeer.outputs.changed }}" = "true" ]; then git tag sol-v${{ steps.soldeer.outputs.version }}; fi
           git push origin HEAD
           git push origin --tags
       # Package npm tarball for upload step.
       - name: NPM pack
         if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' }}
+        working-directory: ${{ inputs.npm-package-dir }}
         run: |
           TARBALL=$(nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#rust-node-shell -c npm pack --silent)
           mv "$TARBALL" npm_package_${{ env.NPM_VERSION }}.tgz
@@ -320,14 +382,58 @@ jobs:
           done
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      - name: Publish to NPM
-        if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' }}
+      # npm publishes authenticate via OIDC trusted publishing — the mechanism
+      # raindex's npm-package-release.yml already publishes
+      # @rainlanguage/orderbook with — replacing the NPM_PUBLISH_PRIVATE_TOKEN
+      # path, which E404s when the token cannot write the package
+      # (rain.math.float.deploy#4). setup-node's registry-url writes the
+      # .npmrc npm's OIDC flow expects; publishing an already-packed tarball
+      # needs no project toolchain, so these steps run outside the nix shells
+      # on purpose (raindex does the same).
+      - name: Setup node for OIDC npm publish
+        if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' && steps.npm.outputs.old != 'none' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm >= 11.5.1 (OIDC token exchange +
+      # automatic provenance); setup-node's bundled npm can lag behind that.
+      - name: Upgrade npm for OIDC
+        if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' && steps.npm.outputs.old != 'none' }}
+        working-directory: ${{ inputs.npm-package-dir }}
+        run: |
+          npm install -g npm@latest
+          npm --version
+      # Fail fast with an actionable message when the Actions OIDC endpoint is
+      # not reachable. For a reusable workflow the CALLER's job must also grant
+      # `id-token: write` — this job's own permission block can only downgrade
+      # what the caller passed, never elevate it — so a missing caller grant
+      # would otherwise surface as an opaque ENEEDAUTH from npm.
+      - name: Verify OIDC availability
+        if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' && steps.npm.outputs.old != 'none' }}
+        run: |
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "GitHub OIDC token unavailable: the calling workflow's job must grant permissions: {id-token: write, contents: write}" >&2
+            exit 1
+          fi
+      # A package's FIRST-EVER publish cannot use OIDC: npmjs.com only lets a
+      # Trusted Publisher be configured on a package that already exists, so
+      # the seed version publishes with the legacy token (raindex keeps the
+      # same fallback for the same reason). The npm gate's `old` output is the
+      # registry's answer: 'none' means never published.
+      - name: Publish to NPM (first publish)
+        if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' && steps.npm.outputs.old == 'none' }}
         uses: JS-DevTools/npm-publish@19c28f1ef146469e409470805ea4279d47c3d35c # v3
         with:
           token: ${{ secrets.NPM_PUBLISH_PRIVATE_TOKEN }}
           access: public
-          package: npm_package_${{ env.NPM_VERSION }}.tgz
-      # GitHub Releases. One per crate (loop), plus npm/soldeer.
+          package: ${{ inputs.npm-package-dir }}/npm_package_${{ env.NPM_VERSION }}.tgz
+      - name: Publish to NPM
+        if: ${{ inputs.npm-package != '' && steps.npm.outputs.changed == 'true' && steps.npm.outputs.old != 'none' }}
+        working-directory: ${{ inputs.npm-package-dir }}
+        run: npm publish "npm_package_$NPM_VERSION.tgz" --access public --tag latest --verbose
+      # GitHub Releases. One per crate (loop), plus npm; the soldeer release
+      # is created earlier, right after its tag push.
       - name: GitHub Release (cargo)
         if: ${{ steps.cargo.outputs.changed == 'true' }}
         run: |
@@ -344,12 +450,5 @@ jobs:
         with:
           tag-name: npm-${{ env.NPM_VERSION }}
           name: NPM Package Release ${{ env.NPM_VERSION }}
-          files: npm_package_${{ env.NPM_VERSION }}.tgz
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: GitHub Release (soldeer)
-        if: ${{ inputs.soldeer-package != '' && steps.soldeer.outputs.changed == 'true' }}
-        uses: rainlanguage/rainix/.github/actions/gh-release@main
-        with:
-          tag-name: sol-v${{ steps.soldeer.outputs.version }}
-          name: Soldeer Release sol-v${{ steps.soldeer.outputs.version }}
+          files: ${{ inputs.npm-package-dir }}/npm_package_${{ env.NPM_VERSION }}.tgz
           github-token: ${{ secrets.GITHUB_TOKEN }}
