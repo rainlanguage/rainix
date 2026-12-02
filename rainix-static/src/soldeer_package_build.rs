@@ -11,7 +11,7 @@
 //! `soldeer install`.
 
 use crate::fail;
-use crate::soldeer_gate::{newest_zip, read_local_field, read_zip, remove_zips, run_cmd};
+use crate::soldeer_gate::{newest_zip, read_zip, remove_zips, run_cmd};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -85,23 +85,20 @@ fn write_entry(scratch: &Path, name: &str, content: &[u8]) -> bool {
     rel.extension().is_some_and(|x| x == "sol")
 }
 
+/// Nothing is uploaded, so the dry-run spec only has to parse.
+const DRY_RUN_SPEC: &str = "package-build~0.0.0";
+
 /// Build the package `root` publishes, in `scratch` (a temp directory when
 /// None). Runs inside sol-shell, so `forge` is on PATH.
 pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
     let toml_path = root.join("foundry.toml");
-    let (name, version) = match (
-        read_local_field(root, "name"),
-        read_local_field(root, "version"),
-    ) {
-        (Some(n), Some(v)) => (n, v),
-        _ => {
-            println!(
-                "soldeer-package-build: {} declares no [package] name and version, so no package publishes from it — skipping",
-                toml_path.display()
-            );
-            return;
-        }
-    };
+    if !root.join(".soldeerignore").exists() {
+        println!(
+            "soldeer-package-build: {} has no .soldeerignore, so the published tree is the repo tree — skipping",
+            root.display()
+        );
+        return;
+    }
 
     // `forge soldeer push --dry-run` writes the package zip into `root` under a
     // name derived from the directory, so clear any stale zip first and take the
@@ -109,11 +106,10 @@ pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
     // been read and removed, so a scratch directory under `root` is not itself
     // part of what gets packaged.
     remove_zips(root);
-    let spec = format!("{name}~{version}");
     run_cmd(
         Command::new("forge")
             .current_dir(root)
-            .args(["soldeer", "push", &spec, "--dry-run"]),
+            .args(["soldeer", "push", DRY_RUN_SPEC, "--dry-run"]),
         "forge soldeer push --dry-run",
     );
     let zip = newest_zip(root).unwrap_or_else(|| fail("forge dry-run produced no .zip"));
@@ -142,7 +138,7 @@ pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
     let toml = match std::fs::read_to_string(scratch.join("foundry.toml")) {
         Ok(t) => t,
         Err(e) => fail(&format!(
-            "{spec} ships no foundry.toml and {} could not be read ({e}), so the published tree cannot be built",
+            "the package ships no foundry.toml and {} could not be read ({e}), so the published tree cannot be built",
             toml_path.display()
         )),
     };
@@ -164,14 +160,14 @@ pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
         .unwrap_or_else(|e| fail(&format!("forge build: failed to spawn: {e}")));
     if !status.success() {
         fail(&format!(
-            "{spec} does not build as published — the unpacked tree is at {}. \
+            "the package does not build as published — the unpacked tree is at {}. \
              Every source it needs must either be in the package or come from a declared dependency; \
              a path that resolves in the repo but not there is excluded by .soldeerignore.",
             scratch.display()
         ));
     }
     let _ = std::fs::remove_dir_all(&scratch);
-    println!("soldeer-package-build: clean — {spec} builds as published ({sol} Solidity files)");
+    println!("soldeer-package-build: clean — the package builds as published ({sol} Solidity files)");
 }
 
 #[cfg(test)]

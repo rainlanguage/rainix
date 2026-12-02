@@ -122,8 +122,8 @@
 //       consumer supplies, and `forge build` it. `.soldeerignore` is a second
 //       definition of the library, disjoint from the source graph a repo-side
 //       build walks, so a shipped file whose import the filter drops is
-//       invisible to every other check. A repo whose foundry.toml declares no
-//       `[package]` name and version publishes nothing, and is skipped. Runs
+//       invisible to every other check. A repo with no `.soldeerignore`
+//       publishes its repo tree, and is skipped. Runs
 //       inside sol-shell, so `forge` is on PATH.
 //   rpc-preflight [--root <dir>] [--github-env <file>] [--samples N]
 //                 [--timeout N] [--burst N] [--no-archive]

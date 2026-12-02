@@ -69,16 +69,7 @@ jobs:
       # the published package; src/ imports are relative. After the install:
       # `dependencies/` is a root entry only once it exists.
       - uses: rainlanguage/rainix/.github/actions/relative-src-imports@main
-      # Build the tree `.soldeerignore` would publish rather than the repo tree.
-      # The two are separate, hand-maintained definitions of what the library
-      # is, and the repo tree is always complete: a source the filter drops, or
-      # a shipped file whose import the filter drops, resolves in every other
-      # check here and only fails in a consumer's build after `soldeer install`.
-      # No-op for a repo whose foundry.toml declares no `[package]` name and
-      # version, since nothing publishes from it. A composite rather than a
-      # `run:`, because the check has to come from the action's own checkout:
-      # `rainix-static` inside the RAINIX_SHA-pinned shell is whatever that
-      # commit built, and carries no subcommand added after it.
+      # `.soldeerignore` can drop a file the published tree imports, which only a build of that tree sees.
       - uses: rainlanguage/rainix/.github/actions/soldeer-package-build@main
         with:
           rainix-sha: ${{ env.RAINIX_SHA }}
