@@ -14,6 +14,12 @@ jobs:
             task: slither .
           - os: ubuntu-latest
             task: forge fmt --check
+          # The gate rainix-sol-static hands every consumer, run here against
+          # the fixture consumer so rainix eats it too. Always cold `cache`/
+          # `out` (see the cache step's allowlist below), and green only while
+          # the fixture carries no forge-lint finding and no solc warning.
+          - os: ubuntu-latest
+            task: forge lint -D warnings
           - os: ubuntu-latest
             task: reuse lint
           - os: ubuntu-latest
@@ -53,7 +59,17 @@ jobs:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
       # Cache Foundry's incremental compilation cache + artifacts so unchanged
       # contracts aren't recompiled (forge build is the dominant CI cost).
+      #
+      # Allowlisted to the tasks that run a FULL `forge build`. `slither .`
+      # builds `--skip ./test/** ./script/**` and `forge lint` writes AST-only
+      # artifacts with no bytecode, so either leaves an `out/` that
+      # `cache/solidity-files-cache.json` nonetheless calls complete; saving
+      # that into the shared `foundry-full-` namespace hands it to `forge test
+      # -vvv` on a later run, which then skips compilation and reverts every
+      # `vm.getCode`. rainix-sol-static drops this step outright for the same
+      # reason — it has no full-build task to keep it for.
       - name: Cache Foundry build
+        if: contains(fromJSON('["forge test -vvv", "rainix-sol-artifacts"]'), matrix.task)
         uses: rainlanguage/rainix/.github/actions/cache@main
         with:
           path: |
@@ -68,6 +84,48 @@ jobs:
       # or key secrets.
       - name: Run ${{ matrix.task }}
         run: nix develop ../.. --command ${{ matrix.task }}
+  # Coverage of rainix's OWN Rust crate, `rainix-static/` — the binary that
+  # implements every org-wide gate (`release-guard`, `soldeer-gate`,
+  # `snapshots-append-only`, `rpc-preflight`).
+  #
+  # The matrix above cannot see this crate and never could: every job there runs
+  # with `working-directory: test/fixture`, and `test/fixture/Cargo.toml` is a
+  # workspace whose only member is `crates/test-rs`. So its `cargo test` and its
+  # `rainix-rs-static` (`cargo fmt --all -- --check` + `cargo clippy
+  # --all-targets --all-features -- -D warnings -D clippy::all`) resolve against
+  # the fixture workspace, not against `rainix-static/`. That fixture run stays
+  # exactly as it is — it proves the tasks work for a downstream consumer, which
+  # is a different claim from covering rainix's own crate. This job adds the
+  # second claim (rainlanguage/rainix#345).
+  #
+  # These commands run in the dev shell rather than as `nix build .#rainix-static`
+  # ON PURPOSE. `buildRustPackage` does run the unit tests in `checkPhase`, but
+  # only when the derivation is actually built: a Cachix hit substitutes the
+  # output and no phase runs at all, so "were the tests executed?" depends on the
+  # binary cache rather than on the code. `cargo test` here always executes, and
+  # neither `cargo fmt` nor `cargo clippy` runs in that derivation under any
+  # cache state.
+  rainix-static:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        task: ["cargo test"]
+        include:
+          # We don't need to do rust static analysis on multiple platforms.
+          - os: ubuntu-latest
+            task: rainix-rs-static
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rainix-static
+    steps:
+      # Same shared preamble, and the same BOOTSTRAP CAVEAT, as the job above.
+      - uses: rainlanguage/rainix/.github/actions/nix-cachix-setup@main
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Run ${{ matrix.task }}
+        run: nix develop .. --command ${{ matrix.task }}
   # End-to-end self-test of the rpc-preflight composite, which the reusables run
   # but nothing here otherwise exercises — every fork-RPC wiring bug so far has
   # been discovered downstream, in a consumer's red CI.
@@ -81,7 +139,17 @@ jobs:
   # Same BOOTSTRAP CAVEAT as the composites above: `@main` resolves against the
   # tip of main, so the PR that first adds this action is red on this job until
   # it merges.
+  #
+  # Two legs. `paid` passes the secrets. `public` passes them empty, so the
+  # variables and hardcoded defaults are checked even while the paid key is
+  # healthy (the preflight stops at the first healthy candidate, so `paid`
+  # alone never reaches them). Those public candidates are also what the
+  # fork-test proxy uses, and all `pull_request_target` runs get.
   rpc-preflight:
+    strategy:
+      matrix:
+        source: [paid, public]
+      fail-fast: false
     runs-on: ubuntu-latest
     steps:
       - uses: rainlanguage/rainix/.github/actions/nix-cachix-setup@main
@@ -89,27 +157,115 @@ jobs:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - uses: rainlanguage/rainix/.github/actions/rpc-preflight@main
         env:
-          RAINIX_RPC_SECRET_ARBITRUM: ${{ secrets.RPC_URL_ARBITRUM_FORK }}
+          RAINIX_RPC_SECRET_ARBITRUM: ${{ matrix.source == 'paid' && secrets.RPC_URL_ARBITRUM_FORK || '' }}
           RAINIX_RPC_VARS_ARBITRUM: ${{ vars.RPC_URL_ARBITRUM_FORK }}
-          RAINIX_RPC_SECRET_BASE: ${{ secrets.RPC_URL_BASE_FORK }}
+          RAINIX_RPC_SECRET_BASE: ${{ matrix.source == 'paid' && secrets.RPC_URL_BASE_FORK || '' }}
           RAINIX_RPC_VARS_BASE: ${{ vars.RPC_URL_BASE_FORK }}
-          RAINIX_RPC_SECRET_BASE_SEPOLIA: ${{ secrets.RPC_URL_BASE_SEPOLIA_FORK }}
+          RAINIX_RPC_SECRET_BASE_SEPOLIA: ${{ matrix.source == 'paid' && secrets.RPC_URL_BASE_SEPOLIA_FORK || '' }}
           RAINIX_RPC_VARS_BASE_SEPOLIA: ${{ vars.RPC_URL_BASE_SEPOLIA_FORK }}
-          RAINIX_RPC_SECRET_ETHEREUM: ${{ secrets.RPC_URL_ETHEREUM_FORK }}
+          RAINIX_RPC_SECRET_ETHEREUM: ${{ matrix.source == 'paid' && secrets.RPC_URL_ETHEREUM_FORK || '' }}
           RAINIX_RPC_VARS_ETHEREUM: ${{ vars.RPC_URL_ETHEREUM_FORK }}
-          RAINIX_RPC_SECRET_FLARE: ${{ secrets.RPC_URL_FLARE_FORK }}
+          RAINIX_RPC_SECRET_FLARE: ${{ matrix.source == 'paid' && secrets.RPC_URL_FLARE_FORK || '' }}
           RAINIX_RPC_VARS_FLARE: ${{ vars.RPC_URL_FLARE_FORK }}
-          RAINIX_RPC_SECRET_POLYGON: ${{ secrets.RPC_URL_POLYGON_FORK }}
+          RAINIX_RPC_SECRET_POLYGON: ${{ matrix.source == 'paid' && secrets.RPC_URL_POLYGON_FORK || '' }}
           RAINIX_RPC_VARS_POLYGON: ${{ vars.RPC_URL_POLYGON_FORK }}
+          RAINIX_RPC_SECRET_SEPOLIA: ${{ matrix.source == 'paid' && secrets.RPC_URL_SEPOLIA_FORK || '' }}
+          RAINIX_RPC_VARS_SEPOLIA: ${{ vars.RPC_URL_SEPOLIA_FORK }}
       - name: Assert the preflight bound every archive network
         # Presence only — never echo the values, they may be secret-derived.
         run: |
           set -euo pipefail
           fail=0
-          for name in ARBITRUM_RPC_URL BASE_RPC_URL BASE_SEPOLIA_RPC_URL ETHEREUM_RPC_URL FLARE_RPC_URL POLYGON_RPC_URL; do
+          for name in ARBITRUM_RPC_URL BASE_RPC_URL BASE_SEPOLIA_RPC_URL ETHEREUM_RPC_URL FLARE_RPC_URL POLYGON_RPC_URL SEPOLIA_RPC_URL; do
             if [ -z "${!name:-}" ]; then
               echo "::error::rpc-preflight did not export $name"
               fail=1
             fi
           done
           exit "$fail"
+  # The fork-test proxy, from THIS checkout (`./`): the PR that changes it
+  # tests its own version. Both legs check that Arbitrum is served, archive
+  # reads included, and that an empty answer (an EOA's `0x` code) is accepted
+  # from the first public upstream instead of walking down to the paid key.
+  #
+  # `id-token: write` lets the proxy put our own Ethereum, Robinhood and Base
+  # nodes first. Arbitrum has no own node, so the checks below are unchanged;
+  # the Ethereum step shows whether our node served (it is left out, and the
+  # publics serve, while the gate does not trust this workflow).
+  rpc-proxy:
+    strategy:
+      matrix:
+        source: [paid, public]
+      fail-fast: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: rainlanguage/rainix/.github/actions/nix-cachix-setup@main
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - uses: ./.github/actions/rpc-proxy
+        env:
+          RAINIX_RPC_SECRET_ARBITRUM: ${{ matrix.source == 'paid' && secrets.RPC_URL_ARBITRUM_FORK || '' }}
+          RAINIX_RPC_VARS_ARBITRUM: ${{ vars.RPC_URL_ARBITRUM_FORK }}
+      - name: Requests through the proxy
+        run: |
+          set -euo pipefail
+          # Prints the JSON-RPC result (or the error), then checks it with jq.
+          rpc() {
+            out=$(curl -sS "$ARBITRUM_RPC_URL" -H 'content-type: application/json' \
+              -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}")
+            echo "$1 $(jq -c '.result // .error' <<< "$out" | cut -c1-120)"
+            jq -e "$3" <<< "$out" > /dev/null
+          }
+          rpc eth_chainId '[]' '.result == "0xa4b1"'
+          # WETH balance at the deepest Arbitrum block the org pins.
+          rpc eth_getBalance '["0x82aF49447D8a07e3bd95BD0d56f35241523fBab1","0x10b07600"]' '.result | startswith("0x")'
+          rpc eth_getCode '["0x000000000000000000000000000000000000dEaD","latest"]' '.result == "0x"'
+          # awk, not grep: zero matching lines is the passing case.
+          paid_code=$(curl -fs http://127.0.0.1:4001/metrics | awk '
+            /^erpc_upstream_request_total\{/ && /category="eth_getCode"/ && /upstream="arbitrum-paid-/ { s += $NF }
+            END { print s + 0 }')
+          echo "paid eth_getCode calls: $paid_code"
+          [ "$paid_code" -eq 0 ]
+      - name: Ethereum through our own node
+        run: |
+          set -euo pipefail
+          # WETH balance at block 15,000,000: archive state, which our
+          # Ethereum node serves.
+          out=$(curl -sS "$ETHEREUM_RPC_URL" -H 'content-type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"eth_getBalance","params":["0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2","0xe4e1c0"]}')
+          jq -e '.result | startswith("0x")' <<< "$out" > /dev/null
+          own=$(curl -fs http://127.0.0.1:4001/metrics | awk '
+            /^erpc_upstream_request_total\{/ && /upstream="ethereum-own-0"/ && !/network="n\/a"/ { s += $NF }
+            END { print s + 0 }')
+          echo "ethereum own-node requests: $own"
+      - if: always()
+        uses: ./.github/actions/rpc-proxy
+        with:
+          mode: report
+  # rainix eats the caps it hands consumers, like the sol gates above. Neither
+  # ran against rainix itself: both are composite actions, and the matrix jobs
+  # here run devshell TASKS. So the repo that sets the org's limits was the one
+  # repo not held to them.
+  #
+  # `comment-loc-cap` takes explicit buckets because rainix has no `src/`, where
+  # a consumer takes the default. Two buckets, same shape as the default: the
+  # test tree answers for its own ratio. `agent-context-cap` always scans `.`.
+  #
+  # `./` rather than the fully qualified `@main` ref every other step here uses:
+  # a local ref resolves against THIS checkout, so the PR that adds an action
+  # tests the version it adds rather than the one on main.
+  caps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: rainlanguage/rainix/.github/actions/nix-cachix-setup@main
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - uses: ./.github/actions/comment-loc-cap
+        with:
+          buckets: |
+            rainix-static lib .github flake.nix
+            test
+      - uses: ./.github/actions/agent-context-cap

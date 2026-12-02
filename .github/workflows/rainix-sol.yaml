@@ -2,11 +2,11 @@ name: rainix-sol
 on:
   workflow_call:
     secrets:
+      CACHIX_AUTH_TOKEN:
+        required: false
       PRIVATE_KEY:
         required: false
       EXPLORER_VERIFICATION_KEY:
-        required: false
-      CI_DEPLOY_SEPOLIA_RPC_URL:
         required: false
       RPC_URL_ARBITRUM_FORK:
         required: false
@@ -22,17 +22,29 @@ on:
         required: false
       RPC_URL_POLYGON_FORK:
         required: false
+      RPC_URL_ROBINHOOD_FORK:
+        required: false
+      RPC_URL_BSC_FORK:
+        required: false
+      RPC_URL_ZEROG_FORK:
+        required: false
+      RPC_URL_SEPOLIA_FORK:
+        required: false
 jobs:
   static:
     uses: ./.github/workflows/rainix-sol-static.yaml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
   legal:
     uses: ./.github/workflows/rainix-sol-legal.yaml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
   test:
     uses: ./.github/workflows/rainix-sol-test.yaml
     secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
       PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
       EXPLORER_VERIFICATION_KEY: ${{ secrets.EXPLORER_VERIFICATION_KEY }}
-      CI_DEPLOY_SEPOLIA_RPC_URL: ${{ secrets.CI_DEPLOY_SEPOLIA_RPC_URL }}
       RPC_URL_ARBITRUM_FORK: ${{ secrets.RPC_URL_ARBITRUM_FORK }}
       RPC_URL_BASE_FORK: ${{ secrets.RPC_URL_BASE_FORK }}
       RPC_URL_BASE_SEPOLIA_FORK: ${{ secrets.RPC_URL_BASE_SEPOLIA_FORK }}
@@ -40,3 +52,7 @@ jobs:
       RPC_URL_FLARE_FORK: ${{ secrets.RPC_URL_FLARE_FORK }}
       RPC_URL_HYPEREVM_FORK: ${{ secrets.RPC_URL_HYPEREVM_FORK }}
       RPC_URL_POLYGON_FORK: ${{ secrets.RPC_URL_POLYGON_FORK }}
+      RPC_URL_ROBINHOOD_FORK: ${{ secrets.RPC_URL_ROBINHOOD_FORK }}
+      RPC_URL_BSC_FORK: ${{ secrets.RPC_URL_BSC_FORK }}
+      RPC_URL_ZEROG_FORK: ${{ secrets.RPC_URL_ZEROG_FORK }}
+      RPC_URL_SEPOLIA_FORK: ${{ secrets.RPC_URL_SEPOLIA_FORK }}

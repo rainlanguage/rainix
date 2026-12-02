@@ -20,7 +20,7 @@
       git-hooks-nix,
       ...
     }:
-    flake-utils.lib.eachDefaultSystem (
+    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
       system:
       let
         overlays = [
@@ -84,10 +84,10 @@
           pkgs.libiconv
           pkgs.cargo-flamegraph
         ]
-        ++ (pkgs.lib.optionals (!pkgs.stdenv.isDarwin) [
+        ++ (pkgs.lib.optionals (!pkgs.stdenv.hostPlatform.isDarwin) [
           # pkgs.glibc
         ])
-        ++ (pkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.darwin.DarwinTools ]);
+        ++ (pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.darwin.DarwinTools ]);
 
         # The Solidity toolchain shared by sol-shell and default. sol-only
         # repos (rain.solmem, rain.deploy, rain.datacontract, etc.) consume
@@ -109,12 +109,46 @@
           # forge build artifacts via `vm.ffi` in CopyArtifacts.sol-style
           # scripts.
           pkgs.jq
+          # yq-go is the same for YAML. A subgraph manifest is a structured
+          # record a Solidity test reads over `vm.ffi`; a text search over it
+          # cannot tell a live key from one inside a `#` comment, nor see a key
+          # spelled `address :`, `"address"`, or inside a flow mapping.
+          pkgs.yq-go
         ];
 
         node-build-inputs = [
           pkgs.nodejs_22
           pkgs.jq
         ];
+        # subgraph-deploy deploys a network Ormi does not index to Goldsky.
+        goldsky = pkgs.stdenv.mkDerivation rec {
+          pname = "goldsky";
+          version = "13.19.0";
+          src =
+            let
+              system-mapping = {
+                x86_64-linux = "linux";
+                x86_64-darwin = "macos";
+                aarch64-darwin = "macos";
+              };
+              system-sha = {
+                x86_64-linux = "sha256:15k5gwj0byl00h0ccvzh859wvrc1ma0xxw1sl438b5majzdq3zbn";
+                x86_64-darwin = "sha256:0p5l5ikfj6r196fvw249adsxhqbpfy19r4612zwqnwxxzj2wac6l";
+                aarch64-darwin = "sha256:0p5l5ikfj6r196fvw249adsxhqbpfy19r4612zwqnwxxzj2wac6l";
+              };
+            in
+            builtins.fetchurl {
+              url = "https://cli.goldsky.com/${version}/${system-mapping.${system}}/goldsky";
+              sha256 = system-sha.${system};
+            };
+          phases = [ "installPhase" ];
+          installPhase = ''
+            mkdir -p $out/bin
+            cp $src $out/bin/goldsky
+            chmod +x $out/bin/goldsky
+          '';
+        };
+
         the-graph = pkgs.stdenv.mkDerivation {
           pname = "the-graph";
           version = "0.69.2";
@@ -123,12 +157,10 @@
               release-name = "%40graphprotocol%2Fgraph-cli%400.69.2";
               system-mapping = {
                 x86_64-linux = "linux-x64";
-                x86_64-darwin = "darwin-x64";
                 aarch64-darwin = "darwin-arm64";
               };
               system-sha = {
                 x86_64-linux = "sha256:07grrdrx8w3m8sqwdmf9z9zymwnnzxckgnnjzfndk03a8r2d826m";
-                x86_64-darwin = "sha256:0j4p2bkx6pflkif6xkvfy4vj1v183mkg59p2kf3rk48wqfclids8";
                 aarch64-darwin = "sha256:0pq0g0fq1myp0s58lswhcab6ccszpi5sx6l3y9a18ai0c6yzxim0";
               };
             in
@@ -137,39 +169,30 @@
               sha256 = system-sha.${system};
             };
           buildInputs = [ ];
+          # graph-cli 0.69.2 reports a refused deploy with `this.exit(1)` inside
+          # the JSON-RPC callback. That throws asynchronously, the compiler's
+          # `uncaughtException` handler only prints it, and the process exits 0,
+          # so a failed deploy reads as a success. Backport of upstream's fix
+          # (graphprotocol/graph-tooling f2726cb, released in 0.92.0):
+          # `process.exit(1)` there instead.
+          #
+          # The tarball also bundles its own Node (20.12.1, end of life), and
+          # `bin/graph` runs `$DIR/node` before it ever looks at `node` on PATH,
+          # so graph codegen/build/deploy would keep running on it. Point it at
+          # the Node the shells ship, so the patched runtime is the one that
+          # compiles the subgraph and handles the deploy key.
           installPhase = ''
             mkdir -p $out
             cp -r $src/* $out
-          '';
-        };
-
-        goldsky = pkgs.stdenv.mkDerivation rec {
-          pname = "goldsky";
-          version = "13.3.4";
-          src =
-            let
-              release-name = "13.3.4";
-              system-mapping = {
-                x86_64-linux = "linux";
-                x86_64-darwin = "macos";
-                aarch64-darwin = "macos";
-              };
-              system-sha = {
-                x86_64-linux = "sha256:1wg09vz652hv3hb0w7mx7hjxm00c857h2a8kd2vj11wnik8gh73m";
-                x86_64-darwin = "sha256:048w06x56lk84h9x8q2jf7mdxx8lyzd9nrkxsmfkj39rns1nr4yk";
-                aarch64-darwin = "sha256:048w06x56lk84h9x8q2jf7mdxx8lyzd9nrkxsmfkj39rns1nr4yk";
-              };
-            in
-            builtins.fetchurl {
-              url = "https://cli.goldsky.com/${release-name}/${system-mapping.${system}}/goldsky";
-              sha256 = system-sha.${system};
-            };
-          buildInputs = [ ];
-          phases = [ "installPhase" ];
-          installPhase = ''
-            mkdir -p $out/bin
-            cp $src $out/bin/goldsky
-            chmod +x $out/bin/goldsky
+            chmod u+w $out/bin
+            ln -sf ${pkgs.nodejs_22}/bin/node $out/bin/node
+            chmod u+w $out/dist/commands/deploy.js
+            indent=$'\n                    '
+            substituteInPlace $out/dist/commands/deploy.js \
+              --replace-fail "spinner.fail(errorMessage);''${indent}this.exit(1);" \
+                "spinner.fail(errorMessage);''${indent}process.exit(1);" \
+              --replace-fail "\''${requestError.code}\`);''${indent}this.exit(1);" \
+                "\''${requestError.code}\`);''${indent}process.exit(1);"
           '';
         };
 
@@ -198,17 +221,40 @@
         # General rainix tooling as one Rust binary (`rainix-static <subcommand>`,
         # rainlanguage/rainix#255): org-wide static checks AND the CI release
         # tooling that would otherwise be inline bash/Python in a workflow. On PATH
-        # in every shell (via common-shell-inputs) and cachix-cached; unit tests
-        # run inside the nix build via doCheck instead of sourcing bash.
+        # in every shell (via common-shell-inputs) and cachix-cached.
+        #
+        # The unit tests DO run here — buildRustPackage defaults to doCheck, and
+        # the `nativeCheckInputs` git below is that phase's — but only when this
+        # derivation is actually built. A Cachix hit substitutes the output and no
+        # phase runs at all, so this cannot BE the crate's test coverage: whether
+        # the tests executed would depend on the binary cache rather than on the
+        # code, and `cargo fmt`/`cargo clippy` never run here under any cache
+        # state. The named `rainix-static` job in .github/workflows/test.yml is
+        # the coverage (rainlanguage/rainix#345); this doCheck is a build-time
+        # sanity net underneath it.
         rainix-static = pkgs.rustPlatform.buildRustPackage {
           pname = "rainix-static";
           version = "0.1.0";
           src = ./rainix-static;
-          cargoLock.lockFile = ./rainix-static/Cargo.lock;
-          nativeCheckInputs = [ pkgs.git ];
+          # Vendored through fetchCargoVendor rather than cargoLock: cargoLock
+          # fetches each crate from crates.io/api, which now answers 403 to the
+          # curl User-Agent nix sends, so any store miss fails the build (the
+          # same gate the `cargo-release` override above already works around).
+          # fetchCargoVendor pulls from the static.crates.io CDN.
+          cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+            src = ./rainix-static;
+            pname = "rainix-static";
+            version = "0.1.0";
+            hash = "sha256-JhjNUR8yOZzbiLltB2NhCCEfB8EK+lUC8j8Y6QDxaQ4=";
+          };
+          nativeCheckInputs = [
+            pkgs.git
+            pkgs.scc
+          ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
-          # The subcommands shell out to git (`ls-files`, `diff`) and curl
-          # (`rpc-preflight`'s probes, `soldeer-gate`'s fetches). The composite
+          # The subcommands shell out to git (`ls-files`, `diff`), curl
+          # (`rpc-preflight`'s probes, `soldeer-gate`'s fetches) and scc
+          # (`comment-loc-cap`'s line counting). The composite
           # actions invoke this binary with `nix run`, i.e. OUTSIDE any devshell,
           # so ambient PATH is whatever the runner image happens to ship. Wrap it
           # with the pinned tools and a CA bundle so the checks are hermetic and
@@ -219,6 +265,7 @@
                 pkgs.lib.makeBinPath [
                   pkgs.curl
                   pkgs.git
+                  pkgs.scc
                 ]
               } \
               --set-default SSL_CERT_FILE ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
@@ -364,6 +411,9 @@
         common-shell-inputs = [
           pkgs.gh
           pkgs.pre-commit
+          # `comment-loc-cap` counts with it. The wrapped `rainix-static` below
+          # carries its own copy, but the crate's tests run unwrapped.
+          pkgs.scc
           # General rainix tooling on PATH in every shell; workflows call it
           # instead of inline bash/Python (rainlanguage/rainix#255).
           rainix-static
@@ -374,14 +424,20 @@
           name = "subgraph-build";
           body = ''
             set -euxo pipefail
-            source ${./lib/subgraph.sh}
+            dir="''${SUBGRAPH_DIR:-subgraph}"
+            # Refuses a dir that is not a path of plain names or holds no subgraph.
+            targets="$(${rainix-static}/bin/rainix-static subgraph-targets "$dir")"
 
             ${pkgs.foundry-bin}/bin/forge build
-            (cd ./subgraph && ${pkgs.nodejs_22}/bin/npm ci && ${the-graph}/bin/graph codegen)
-            for network in $(subgraph_networks ./subgraph/networks.json); do
+            (cd "./$dir" && ${pkgs.nodejs_22}/bin/npm ci && ${the-graph}/bin/graph codegen)
+            while IFS=$'\t' read -r network _ _ manifest <&3; do
               echo "Building subgraph for $network..."
-              (cd ./subgraph && ${the-graph}/bin/graph build --network "$network")
-            done
+              if [ -z "$manifest" ]; then
+                (cd "./$dir" && ${the-graph}/bin/graph build --network "$network")
+              else
+                (cd "./$dir" && ${the-graph}/bin/graph build "$manifest")
+              fi
+            done 3<<<"$targets"
           '';
           additionalBuildInputs = sol-build-inputs ++ node-build-inputs;
         };
@@ -390,37 +446,27 @@
           name = "subgraph-test";
           body = ''
             set -euxo pipefail
-            (cd ./subgraph && ${pkgs.nodejs_22}/bin/npm ci && docker compose up --abort-on-container-exit)
+            dir="''${SUBGRAPH_DIR:-subgraph}"
+            # Refuses a dir that is not a path of plain names or holds no subgraph.
+            ${rainix-static}/bin/rainix-static subgraph-targets "$dir" >/dev/null
+            (cd "./$dir" && ${pkgs.nodejs_22}/bin/npm ci && docker compose up --abort-on-container-exit)
           '';
         };
 
+        # Tracing stays off for the whole task: ORMI_DEPLOY_KEY and GOLDSKY_TOKEN
+        # are credentials and `set -x` would print them. The logic lives in lib/subgraph-deploy.sh.
         subgraph-deploy = mkTask {
           name = "subgraph-deploy";
           body = ''
-            set -euxo pipefail
+            set -euo pipefail
             source ${./lib/subgraph.sh}
+            source ${./lib/subgraph-deploy.sh}
 
-            # subgraph/abis and subgraph/generated are committed, so the deploy
-            # builds the subgraph directly from them with just the graph +
-            # goldsky toolchain — the same committed-artifact path as
-            # subgraph-test, slim enough for the subgraph shell.
-            (cd ./subgraph && ${pkgs.nodejs_22}/bin/npm ci)
-
-            commit="$(${pkgs.git}/bin/git rev-parse --short HEAD)"
-            for network in $(subgraph_networks ./subgraph/networks.json); do
-              address=$(subgraph_network_address ./subgraph/networks.json "$network")
-              version=$(subgraph_deploy_version "$address" "$commit")
-              name_and_version="''${GOLDSKY_SUBGRAPH_NAME}-$network/$version"
-
-              if ${goldsky}/bin/goldsky --token ''${GOLDSKY_TOKEN} subgraph list "$name_and_version" 2>/dev/null | grep -q "$name_and_version"; then
-                echo "Subgraph $name_and_version already deployed, skipping."
-              else
-                echo "Building subgraph for $network..."
-                (cd ./subgraph && ${the-graph}/bin/graph build --network "$network")
-                echo "Deploying subgraph $name_and_version..."
-                (cd ./subgraph && ${goldsky}/bin/goldsky --token ''${GOLDSKY_TOKEN} subgraph deploy "$name_and_version")
-              fi
-            done
+            subgraph_deploy \
+              ${the-graph}/bin/graph \
+              ${pkgs.nodejs_22}/bin/npm \
+              ${rainix-static}/bin/rainix-static \
+              ${goldsky}/bin/goldsky
           '';
           additionalBuildInputs = node-build-inputs;
         };
@@ -441,19 +487,40 @@
 
         default-shell-test = mkTask {
           name = "default-shell-test";
+          # Without `set -e` a body's status is its LAST command's, so every
+          # bats file but the last one here could fail unnoticed.
           body = ''
+            set -euo pipefail
+            bats test/bats/devshell/default/node.test.bats
             bats test/bats/devshell/default/solc.test.bats
             bats test/bats/devshell/default/gh.test.bats
             bats test/bats/devshell/default/age.test.bats
             bats test/bats/devshell/default/prettier-bundle.test.bats
             bats test/bats/action/rpc-preflight.test.bats
             bats test/bats/action/prompt-cap.test.bats
-            bats test/bats/workflow/copy-artifacts-currency.test.bats
+            bats test/bats/action/comment-loc-cap.test.bats
+            bats test/bats/action/frozen-snapshots-append-only.test.bats
+            bats test/bats/action/mutation-ledger.test.bats
+            bats test/bats/action/codegen-declaration.test.bats
+            bats test/bats/action/install-staged-config.test.bats
+            bats test/bats/action/relative-src-imports.test.bats
+            bats test/bats/action/verify-status-recheck.test.bats
             bats test/bats/task/skip-simulation.test.bats
             bats test/bats/task/subgraph-build.test.bats
             bats test/bats/task/subgraph-deploy-version.test.bats
+            bats test/bats/task/subgraph-deploy.test.bats
+            bats test/bats/task/graph-deploy-refused.test.bats
             bats test/bats/task/sol-single-contract.test.bats
             bats test/bats/task/no-custom-natspec.test.bats
+            bats test/bats/workflow/rainix-sol-static.test.bats
+            bats test/bats/workflow/rainix-rs-static.test.bats
+            bats test/bats/workflow/rainix-copy-artifacts.test.bats
+            bats test/bats/workflow/rainix-manual-sol-artifacts.test.bats
+            bats test/bats/workflow/rainix-manual-sol-verify.test.bats
+            bats test/bats/workflow/rainix-subgraph-deploy.test.bats
+            bats test/bats/workflow/rainix-run-script.test.bats
+            bats test/bats/workflow/rainix-manual-broadcast.test.bats
+            bats test/bats/workflow/test-yml.test.bats
           '';
           additionalBuildInputs = [ pkgs.bats ] ++ sol-build-inputs ++ node-build-inputs;
         };
@@ -461,15 +528,19 @@
         sol-shell-test = mkTask {
           name = "sol-shell-test";
           body = ''
+            set -euo pipefail
             bats test/bats/devshell/sol-shell/forge.test.bats
             bats test/bats/devshell/sol-shell/slither.test.bats
             bats test/bats/devshell/sol-shell/solc.test.bats
             bats test/bats/devshell/sol-shell/reuse.test.bats
             bats test/bats/devshell/sol-shell/gh.test.bats
             bats test/bats/devshell/sol-shell/jq.test.bats
+            bats test/bats/devshell/sol-shell/yq.test.bats
             bats test/bats/devshell/sol-shell/sol-tasks.test.bats
             bats test/bats/devshell/sol-shell/slim.test.bats
             bats test/bats/devshell/sol-shell/closure.test.bats
+            bats test/bats/devshell/sol-shell/forge-lint.test.bats
+            bats test/bats/devshell/sol-shell/pre-commit.test.bats
           '';
           additionalBuildInputs = [ pkgs.bats ] ++ sol-build-inputs;
         };
@@ -477,6 +548,7 @@
         rust-shell-test = mkTask {
           name = "rust-shell-test";
           body = ''
+            set -euo pipefail
             bats test/bats/devshell/rust-shell/closure.test.bats
             bats test/bats/devshell/rust-shell/cargo-expand.test.bats
             bats test/bats/devshell/rust-shell/anvil.test.bats
@@ -506,14 +578,25 @@
             # (instead of nix-store interpolation) keeps rust-toolchain out
             # of the hook's nix closure, so consumers of sol-shell — which
             # have no rust to format — do not pull the rust toolchain in.
+            # Each manifest (repo root or one level down, e.g. this repo's
+            # rainix-static/Cargo.toml) is formatted via --manifest-path, so
+            # a crate nested below the repo root is formatted rather than
+            # cargo erroring on the manifest-less root. `--all` covers the
+            # workspace members: without it a virtual manifest (`[workspace]`
+            # with no `[package]`, e.g. rain.metadata) has no targets of its
+            # own and cargo-fmt exits 1.
             rustfmt-conditional = {
               enable = true;
               name = "rustfmt";
               entry = "${pkgs.writeShellScript "rustfmt-conditional" ''
                 command -v cargo-fmt >/dev/null 2>&1 || exit 0
-                if [ -f Cargo.toml ] || [ -f */Cargo.toml ]; then
-                  exec cargo-fmt fmt
-                fi
+                status=0
+                for manifest in Cargo.toml */Cargo.toml; do
+                  if [ -f "$manifest" ]; then
+                    cargo-fmt fmt --all --manifest-path "$manifest" || status=1
+                  fi
+                done
+                exit "$status"
               ''}";
               files = "\\.rs$";
               pass_filenames = false;
@@ -639,9 +722,19 @@
               pass_filenames = false;
             };
 
+            env-ignored = {
+              enable = true;
+              name = "env-ignored";
+              entry = "${rainix-static}/bin/rainix-static env-ignored";
+              always_run = true;
+              pass_filenames = false;
+            };
+
             # Misc
             denofmt = {
               enable = true;
+              # Parallel batches contend for deno's sqlite fmt cache (DatabaseBusy).
+              require_serial = true;
               excludes = [
                 ".*\\.ts$"
                 ".*\\.js$"
@@ -732,10 +825,9 @@
             '';
           };
 
-          # Slim shell for subgraph repos: node + the-graph + goldsky +
-          # subgraph-tasks. No rust, no foundry, no sqlite/yq/age. Lets
-          # consumers avoid the heavy default closure when CI is just
-          # subgraph-test.
+          # Slim shell for subgraph repos: node + the-graph + subgraph-tasks. No
+          # rust, no foundry, no sqlite/yq/age. Lets consumers avoid the heavy
+          # default closure when CI is just subgraph-test.
           subgraph-shell = pkgs.mkShell {
             buildInputs =
               node-build-inputs
@@ -743,7 +835,6 @@
               ++ common-shell-inputs
               ++ [
                 the-graph
-                goldsky
               ];
             shellHook = ''
               ${pre-commit.shellHook}
@@ -761,7 +852,6 @@
               ++ common-shell-inputs
               ++ [
                 the-graph
-                goldsky
                 pkgs.sqlite
                 pkgs.yq-go
                 pkgs.age
