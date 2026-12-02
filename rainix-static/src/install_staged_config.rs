@@ -14,37 +14,78 @@ pub(crate) fn stages_config(root: &Path) -> Result<bool, String> {
     }
 }
 
-/// Copies every regular file in the staging dir onto the root file of the
-/// same name, then removes the dir. Returns the installed names.
+/// Copies every staged file onto the root file of the same name, then removes
+/// the dir. Every entry is validated before any copy, so a refusal installs
+/// nothing and leaves the dir in place. Returns the installed names.
 pub(crate) fn install(root: &Path) -> Result<Vec<String>, String> {
     let staged = root.join(STAGED_DIR);
-    if !staged.is_dir() {
-        if stages_config(root)? {
-            return Err(format!(
-                "{STAGED_DIR}/ does not exist, but foundry.toml has generated blocks only it \
-                 can refresh. forge script ./script/Build.sol stages the generated config \
-                 there; it did not run, or it wrote nothing."
-            ));
+    match std::fs::symlink_metadata(&staged) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if stages_config(root)? {
+                return Err(format!(
+                    "{STAGED_DIR}/ does not exist, but foundry.toml has generated blocks only it \
+                     can refresh. forge script ./script/Build.sol stages the generated config \
+                     there; it did not run, or it wrote nothing."
+                ));
+            }
+            return Ok(Vec::new());
         }
-        return Ok(Vec::new());
+        Err(e) => return Err(format!("failed to read {STAGED_DIR}/: {e}")),
+        Ok(md) if !md.is_dir() => {
+            return Err(format!(
+                "{STAGED_DIR} is not a directory. The codegen stages the generated config \
+                 there, one flat file per root file it replaces."
+            ))
+        }
+        Ok(_) => {}
     }
-    let entries =
-        std::fs::read_dir(&staged).map_err(|e| format!("failed to read {STAGED_DIR}/: {e}"))?;
-    let mut names = Vec::new();
-    for entry in entries {
+    let mut entries = Vec::new();
+    for entry in
+        std::fs::read_dir(&staged).map_err(|e| format!("failed to read {STAGED_DIR}/: {e}"))?
+    {
         let entry = entry.map_err(|e| format!("failed to read {STAGED_DIR}/: {e}"))?;
         let kind = entry
             .file_type()
             .map_err(|e| format!("failed to stat {}: {e}", entry.path().display()))?;
-        if kind.is_file() {
-            names.push(entry.file_name().to_string_lossy().into_owned());
-        }
+        entries.push((entry.file_name().to_string_lossy().into_owned(), kind));
     }
-    if names.is_empty() {
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    if !entries.iter().any(|(_, kind)| kind.is_file()) {
         return Err(format!(
             "{STAGED_DIR}/ holds no files. forge script ./script/Build.sol stages the \
              generated config there; it wrote nothing."
         ));
+    }
+    let mut names = Vec::new();
+    for (name, kind) in entries {
+        if !kind.is_file() {
+            return Err(format!(
+                "{STAGED_DIR}/{name} is not a regular file, so it would never be installed."
+            ));
+        }
+        match std::fs::symlink_metadata(root.join(&name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!(
+                    "{STAGED_DIR}/{name} names no file at the repo root. Installing it would \
+                     write an untracked file and leave the real one stale."
+                ))
+            }
+            Err(e) => return Err(format!("failed to stat {name}: {e}")),
+            Ok(md) if md.file_type().is_symlink() => {
+                return Err(format!(
+                    "{name} at the repo root is a symlink; installing over it would write \
+                     outside the repo."
+                ))
+            }
+            Ok(md) if !md.is_file() => {
+                return Err(format!(
+                    "{name} at the repo root is not a regular file, so {STAGED_DIR}/{name} \
+                     cannot be installed over it."
+                ))
+            }
+            Ok(_) => {}
+        }
+        names.push(name);
     }
     for name in &names {
         std::fs::copy(staged.join(name), root.join(name))
