@@ -188,7 +188,10 @@ mod tests {
     fn a_staged_name_with_no_root_file_is_refused() {
         let root = repo(&[("foundry.tml", "generated foundry\n")]);
         let err = install(&root).unwrap_err();
-        assert!(err.contains("foundry.tml names no file at the repo root"), "{err}");
+        assert!(
+            err.contains("foundry.tml names no file at the repo root"),
+            "{err}"
+        );
         assert!(!root.join("foundry.tml").exists());
     }
 
@@ -199,7 +202,10 @@ mod tests {
         std::fs::rename(root.join("foundry.toml"), &outside).unwrap();
         symlink(&outside, root.join("foundry.toml")).unwrap();
         let err = install(&root).unwrap_err();
-        assert!(err.contains("foundry.toml at the repo root is a symlink"), "{err}");
+        assert!(
+            err.contains("foundry.toml at the repo root is a symlink"),
+            "{err}"
+        );
         assert_eq!(read(outside), "committed foundry\n");
     }
 
@@ -208,7 +214,10 @@ mod tests {
         let root = repo(&[("generated", "generated\n")]);
         std::fs::create_dir(root.join("generated")).unwrap();
         let err = install(&root).unwrap_err();
-        assert!(err.contains("generated at the repo root is not a regular file"), "{err}");
+        assert!(
+            err.contains("generated at the repo root is not a regular file"),
+            "{err}"
+        );
     }
 
     #[test]
