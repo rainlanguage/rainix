@@ -116,15 +116,7 @@
 //       checkout with tags; runs inside sol-shell, so `forge`, `curl` and `git`
 //       are on PATH.
 //   soldeer-package-build [--root <dir>] [--scratch <dir>]
-//       build the package exactly as it publishes: unpack what
-//       `forge soldeer push --dry-run` would upload into a scratch project,
-//       give it the build config, remappings, lockfile and dependencies a
-//       consumer supplies, and `forge build` it. `.soldeerignore` is a second
-//       definition of the library, disjoint from the source graph a repo-side
-//       build walks, so a shipped file whose import the filter drops is
-//       invisible to every other check. A repo with no `.soldeerignore`
-//       publishes its repo tree, and is skipped. Runs
-//       inside sol-shell, so `forge` is on PATH.
+//       build what soldeer publishes, since repo-side checks see the tree before `.soldeerignore`.
 //   rpc-preflight [--root <dir>] [--github-env <file>] [--samples N]
 //                 [--timeout N] [--burst N] [--no-archive]
 //       Pick a working fork RPC endpoint per network and export it as

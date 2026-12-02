@@ -1,30 +1,14 @@
-//! `soldeer-package-build` — build the package exactly as it publishes.
-//!
-//! `.soldeerignore` is a second, hand-maintained definition of what a library
-//! is, disjoint from the source graph `forge build` walks in the repo: the repo
-//! tree is complete, so a file the filter drops, or a shipped file whose import
-//! the filter drops, is invisible to every check that runs against the repo.
-//! This subcommand takes what `forge soldeer push --dry-run` would upload,
-//! unpacks it into a scratch project with the build config and dependencies a
-//! consumer supplies, and builds it — so an unresolvable import in the
-//! published tree is red here instead of in a consumer's `forge build` after
-//! `soldeer install`.
+//! Builds what soldeer publishes, since repo-side checks see the full tree `.soldeerignore` cuts.
 
 use crate::fail;
 use crate::soldeer_gate::{newest_zip, read_zip, remove_zips, run_cmd};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-/// Files a consumer supplies and `.soldeerignore` commonly excludes: the build
-/// config, its remappings, and its dependency lock. Taken from the repo when
-/// the package does not ship them, so the published tree has something to build
-/// with.
+/// Consumer build inputs a package usually omits, so the published tree can still build.
 pub(crate) const SCAFFOLD_FILES: [&str; 3] = ["foundry.toml", "remappings.txt", "soldeer.lock"];
 
-/// A zip entry name as a path under the scratch project, or None when it
-/// escapes that root. Absolute paths, drive prefixes, `..` and `.` are rejected
-/// rather than normalized, so a hostile or malformed entry name cannot write
-/// outside the scratch directory.
+/// Rejects rather than normalizes non-normal components, so an entry cannot write outside scratch.
 pub(crate) fn safe_entry_path(name: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in Path::new(name).components() {
@@ -36,10 +20,7 @@ pub(crate) fn safe_entry_path(name: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-/// Copy each of `SCAFFOLD_FILES` the package does not ship from `root` into
-/// `scratch`, and return the names copied in `SCAFFOLD_FILES` order. A file the
-/// package ships is left alone — it is what a consumer would get. A file
-/// neither side has is simply absent.
+/// A file the package ships wins over the repo's, since that is what a consumer gets.
 pub(crate) fn scaffold_missing(root: &Path, scratch: &Path) -> Vec<&'static str> {
     let mut copied = Vec::new();
     for f in SCAFFOLD_FILES {
@@ -60,9 +41,7 @@ pub(crate) fn scaffold_missing(root: &Path, scratch: &Path) -> Vec<&'static str>
     copied
 }
 
-/// True when `foundry.toml` content opens a `[dependencies]` table, in either
-/// the inline (`[dependencies]`) or per-dependency (`[dependencies.forge-std]`)
-/// form, i.e. `forge soldeer install` has something to resolve.
+/// Whether `forge soldeer install` has anything to resolve.
 pub(crate) fn declares_dependencies(toml: &str) -> bool {
     toml.lines().any(|l| {
         let l = l.trim();
@@ -70,8 +49,6 @@ pub(crate) fn declares_dependencies(toml: &str) -> bool {
     })
 }
 
-/// Write one package entry under `scratch`, creating its parent directories.
-/// Returns true when the entry is a Solidity source.
 fn write_entry(scratch: &Path, name: &str, content: &[u8]) -> bool {
     let rel = safe_entry_path(name)
         .unwrap_or_else(|| fail(&format!("package entry {name:?} escapes the package root")));
@@ -88,8 +65,7 @@ fn write_entry(scratch: &Path, name: &str, content: &[u8]) -> bool {
 /// Nothing is uploaded, so the dry-run spec only has to parse.
 const DRY_RUN_SPEC: &str = "package-build~0.0.0";
 
-/// Build the package `root` publishes, in `scratch` (a temp directory when
-/// None). Runs inside sol-shell, so `forge` is on PATH.
+/// Runs inside sol-shell, so `forge` is on PATH.
 pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
     let toml_path = root.join("foundry.toml");
     if !root.join(".soldeerignore").exists() {
@@ -100,11 +76,7 @@ pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
         return;
     }
 
-    // `forge soldeer push --dry-run` writes the package zip into `root` under a
-    // name derived from the directory, so clear any stale zip first and take the
-    // newest one afterwards. The scratch tree is created only after the zip has
-    // been read and removed, so a scratch directory under `root` is not itself
-    // part of what gets packaged.
+    // Package before creating scratch, so a scratch dir under `root` is not packaged.
     remove_zips(root);
     run_cmd(
         Command::new("forge").current_dir(root).args([
@@ -145,8 +117,7 @@ pub(crate) fn run(root: &Path, scratch: Option<&Path>) {
             toml_path.display()
         )),
     };
-    // Dependencies never ship inside a package; a consumer resolves them from
-    // the declared `[dependencies]`, and so does this build.
+    // Dependencies never ship in a package; install them as a consumer would.
     if declares_dependencies(&toml) {
         run_cmd(
             Command::new("forge")
@@ -230,7 +201,7 @@ mod tests {
         let scratch = tmp_dir();
         std::fs::write(root.join("foundry.toml"), "root toml").unwrap();
         std::fs::write(root.join("remappings.txt"), "root remappings").unwrap();
-        // soldeer.lock exists in neither; foundry.toml ships in the package.
+        // soldeer.lock exists in neither.
         std::fs::write(scratch.join("foundry.toml"), "package toml").unwrap();
 
         assert_eq!(scaffold_missing(&root, &scratch), vec!["remappings.txt"]);
