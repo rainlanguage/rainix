@@ -111,5 +111,6 @@ teardown() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"has no .soldeerignore, so the published tree is the repo tree"* ]]
   [[ "$output" == *"skipping"* ]]
-  [ -d "$scratch" ] && [ -z "$(ls -A "$scratch")" ]
+  [ -d "$scratch" ]
+  [ -z "$(ls -A "$scratch")" ]
 }
