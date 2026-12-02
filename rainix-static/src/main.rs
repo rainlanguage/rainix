@@ -61,9 +61,7 @@
 //       files are prompts and what they may weigh is per-repo, so both are an
 //       input, and a glob matching nothing is an error rather than a pass.
 //   generated-dir
-//       print the one directory generated Solidity sources live in. Every
-//       mechanism that needs that path reads it from here rather than spelling
-//       it again (rainlanguage/rainix#313).
+//       print the one directory generated Solidity sources live in.
 //   codegen-declaration mark --state <file> [--root <dir>]
 //   codegen-declaration verify --state <file> --log <file> [--root <dir>]
 //       fail if a codegen hook declared a generated path that was then not

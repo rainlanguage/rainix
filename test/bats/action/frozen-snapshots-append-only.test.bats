@@ -4,8 +4,6 @@
 # in exactly the repos it exists for and was a no-op org-wide
 # (rainlanguage/rainix#341). These cover which trees reach the check and which do
 # not, against the record shape deploy repos actually carry.
-#
-# Where the record lives is one value, `rainix-static generated-dir` (rainlanguage/rainix#313).
 
 setup() {
   repo_root="$(cd "$BATS_TEST_DIRNAME/../../.." && pwd)"

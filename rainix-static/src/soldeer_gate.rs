@@ -606,10 +606,7 @@ mod tests {
         assert_ne!(norm_hash(&mut a), norm_hash(&mut b));
     }
 
-    /// The excluded prefix is the ONE canonical generated dir, not a restatement
-    /// of it (rainlanguage/rainix#313) — so moving the constant moves the gate's
-    /// exclusion with it, instead of leaving the gate to see every regeneration
-    /// as a content change and republish forever.
+    /// Moving the canonical dir must move the exclusion, or every regeneration republishes.
     #[test]
     fn norm_hash_excludes_the_canonical_generated_dir() {
         let base = ("src/A.sol".to_string(), b"contract A {}".to_vec());
@@ -624,8 +621,7 @@ mod tests {
         assert_eq!(norm_hash(&mut without), norm_hash(&mut with_gen));
     }
 
-    /// Only that dir is excluded: a sibling whose name merely starts with it is
-    /// hand-written source and must still count as content.
+    /// A sibling sharing the dir's name prefix is hand-written source, so it still counts.
     #[test]
     fn norm_hash_excludes_only_that_dir() {
         let base = ("src/A.sol".to_string(), b"contract A {}".to_vec());
