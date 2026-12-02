@@ -107,3 +107,118 @@ pub(crate) fn run(root: &Path) {
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static N: AtomicUsize = AtomicUsize::new(0);
+
+    fn repo(staged: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "rainix-static-install-staged-config-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(root.join(STAGED_DIR)).unwrap();
+        std::fs::write(root.join("foundry.toml"), "committed foundry\n").unwrap();
+        std::fs::write(root.join(".env.example"), "committed env\n").unwrap();
+        for (name, body) in staged {
+            std::fs::write(root.join(STAGED_DIR).join(name), body).unwrap();
+        }
+        root
+    }
+
+    fn read(path: PathBuf) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn an_absent_staging_dir_with_generated_blocks_is_refused() {
+        let root = repo(&[]);
+        std::fs::remove_dir(root.join(STAGED_DIR)).unwrap();
+        std::fs::write(root.join("foundry.toml"), format!("{GENERATED_MARKER}x\n")).unwrap();
+        let err = install(&root).unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+    }
+
+    #[test]
+    fn a_file_at_the_staging_path_is_refused() {
+        let root = repo(&[]);
+        std::fs::remove_dir(root.join(STAGED_DIR)).unwrap();
+        std::fs::write(root.join(STAGED_DIR), "not a dir\n").unwrap();
+        let err = install(&root).unwrap_err();
+        assert!(err.contains("is not a directory"), "{err}");
+    }
+
+    #[test]
+    fn a_symlink_at_the_staging_path_is_refused() {
+        let root = repo(&[("foundry.toml", "generated foundry\n")]);
+        std::fs::rename(root.join(STAGED_DIR), root.join("elsewhere")).unwrap();
+        symlink(root.join("elsewhere"), root.join(STAGED_DIR)).unwrap();
+        let err = install(&root).unwrap_err();
+        assert!(err.contains("is not a directory"), "{err}");
+        assert_eq!(read(root.join("foundry.toml")), "committed foundry\n");
+    }
+
+    #[test]
+    fn a_staged_subdirectory_is_refused() {
+        let root = repo(&[("foundry.toml", "generated foundry\n")]);
+        std::fs::create_dir(root.join(STAGED_DIR).join("nested")).unwrap();
+        let err = install(&root).unwrap_err();
+        assert!(err.contains("nested is not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn a_staged_symlink_is_refused() {
+        let root = repo(&[("foundry.toml", "generated foundry\n")]);
+        symlink(
+            root.join("foundry.toml"),
+            root.join(STAGED_DIR).join(".env.example"),
+        )
+        .unwrap();
+        let err = install(&root).unwrap_err();
+        assert!(err.contains(".env.example is not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn a_staged_name_with_no_root_file_is_refused() {
+        let root = repo(&[("foundry.tml", "generated foundry\n")]);
+        let err = install(&root).unwrap_err();
+        assert!(err.contains("foundry.tml names no file at the repo root"), "{err}");
+        assert!(!root.join("foundry.tml").exists());
+    }
+
+    #[test]
+    fn a_symlinked_destination_is_refused() {
+        let root = repo(&[("foundry.toml", "generated foundry\n")]);
+        let outside = root.join("outside.toml");
+        std::fs::rename(root.join("foundry.toml"), &outside).unwrap();
+        symlink(&outside, root.join("foundry.toml")).unwrap();
+        let err = install(&root).unwrap_err();
+        assert!(err.contains("foundry.toml at the repo root is a symlink"), "{err}");
+        assert_eq!(read(outside), "committed foundry\n");
+    }
+
+    #[test]
+    fn a_directory_destination_is_refused() {
+        let root = repo(&[("generated", "generated\n")]);
+        std::fs::create_dir(root.join("generated")).unwrap();
+        let err = install(&root).unwrap_err();
+        assert!(err.contains("generated at the repo root is not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn a_refusal_installs_nothing_and_keeps_the_staging_dir() {
+        let root = repo(&[
+            (".env.example", "generated env\n"),
+            ("foundry.tml", "generated foundry\n"),
+        ]);
+        install(&root).unwrap_err();
+        assert_eq!(read(root.join(".env.example")), "committed env\n");
+        assert!(root.join(STAGED_DIR).join(".env.example").is_file());
+    }
+}
