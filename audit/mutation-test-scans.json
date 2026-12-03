@@ -1,0 +1,25 @@
+[
+  {
+    "timestamp": "2026-12-03T13:59:22Z",
+    "commit": "4e768ba02a48ea8bb82c24cb9aa89f8f0d76fac2",
+    "testsAfterCommit": "edf6f48729b9a5950d28b626393da5fa888d0b8c",
+    "publishedTag": "",
+    "commitsAheadOfTag": 0,
+    "scope": "pr:469: rainix-static/src/no_version_alias_remappings.rs (no-version-alias-remappings check)",
+    "tool": "adversarial-mutation-test",
+    "skillVersion": "0.35.0",
+    "summary": {
+      "behaviours": 25,
+      "candidates": 0,
+      "confirmed": 0,
+      "testsBefore": 10,
+      "testsAfter": 15,
+      "filed": [],
+      "killedBefore": 14,
+      "survivedBefore": 11,
+      "killedAfter": 22,
+      "survivedAfter": 3,
+      "notes": "Survivors M12 (empty remappings.txt lines kept), M13 (remappings.txt comment lines kept) and M15 (quoted() keeps text between quotes) are equivalent: an empty line, a '#'-prefixed line and TOML text between quoted array items can never satisfy is_version_alias, whose key must begin with a bare <package>-<version>/ segment matching the target's package. Recorded in audit/known-false-positives.md."
+    }
+  }
+]
