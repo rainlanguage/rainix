@@ -69,6 +69,9 @@ jobs:
       # the published package; src/ imports are relative. After the install:
       # `dependencies/` is a root entry only once it exists.
       - uses: rainlanguage/rainix/.github/actions/relative-src-imports@main
+      # A remapping that maps one package version onto another compiles code
+      # against bytes nobody pinned; the importing package releases instead.
+      - uses: rainlanguage/rainix/.github/actions/no-version-alias-remappings@main
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c slither .
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge fmt --check
       # forge's own linter. `forge lint` alone ALWAYS exits 0 — it prints its
