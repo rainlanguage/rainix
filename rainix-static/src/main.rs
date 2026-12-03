@@ -23,6 +23,9 @@
 //       published package resolves it against the consumer's root. Root
 //       entries are read from disk (dependencies/ is gitignored), so run it
 //       after `forge soldeer install`. Outside a git repo it is an error.
+//   no-version-alias-remappings [dir]
+//       fail if a foundry.toml `remappings` entry or remappings.txt line maps
+//       `<package>-<version>/` onto another version of the same package.
 //   agent-context-cap [dir]
 //       fail if the agent context the repo loads at the START of every session
 //       exceeds the byte cap — it is in the window on every turn whether the
@@ -181,6 +184,7 @@ mod frozen_snapshots;
 mod install_staged_config;
 mod mutation_ledger;
 mod no_submodules;
+mod no_version_alias_remappings;
 mod prompt_cap;
 mod relative_src_imports;
 mod release_guard;
@@ -271,6 +275,21 @@ fn main() {
                     println!("{line}");
                 }
                 std::process::exit(1);
+            }
+        }
+        "no-version-alias-remappings" => {
+            let dir = Path::new(args.get(2).map(String::as_str).unwrap_or("."));
+            match no_version_alias_remappings::check(dir) {
+                Err(e) => fail(&format!("no-version-alias-remappings: {e}")),
+                Ok(offenders) if offenders.is_empty() => {
+                    println!("no-version-alias-remappings: clean")
+                }
+                Ok(offenders) => {
+                    for line in offenders {
+                        println!("{line}");
+                    }
+                    std::process::exit(1);
+                }
             }
         }
         "relative-src-imports" => {
