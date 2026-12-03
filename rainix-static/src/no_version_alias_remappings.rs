@@ -260,4 +260,49 @@ mod tests {
         ]);
         assert!(check(&dir).unwrap().is_empty());
     }
+
+    #[test]
+    fn reports_under_the_header() {
+        let dir = tmp(&[("remappings.txt", "a-1.0.0/=dependencies/a-2.0.0/\n")]);
+        assert_eq!(
+            check(&dir).unwrap(),
+            vec![
+                "Remappings alias one version of a package onto another; release the importing package against the pinned version instead:".to_string(),
+                "  remappings.txt: \"a-1.0.0/=dependencies/a-2.0.0/\"".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn commented_out_foundry_entries_are_ignored() {
+        let dir = tmp(&[(
+            "foundry.toml",
+            "remappings = [\n  # \"a-1.0.0/=dependencies/a-2.0.0/\",\n  \"b-1.0.0/=dependencies/b-1.0.0/\", # \"c-1.0.0/=dependencies/c-2.0.0/\"\n]\n",
+        )]);
+        assert!(check(&dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn quoted_strings_outside_remappings_are_ignored() {
+        let alias = "\"a-1.0.0/=dependencies/a-2.0.0/\"";
+        for body in [
+            format!("libs = [{alias}]\nremappings = [\n  \"b-1.0.0/=dependencies/b-1.0.0/\",\n]\nother = [{alias}]\n"),
+            format!("remappings = [\"b-1.0.0/=dependencies/b-1.0.0/\"]\nother = [\n  {alias},\n]\n"),
+        ] {
+            let dir = tmp(&[("foundry.toml", &body)]);
+            assert!(check(&dir).unwrap().is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn versioned_needs_a_package_and_three_nonempty_parts() {
+        assert_eq!(versioned("-1.0.0"), None);
+        assert_eq!(versioned("a-1..0"), None);
+        assert_eq!(versioned("a-.1.0"), None);
+    }
+
+    #[test]
+    fn an_entry_without_equals_is_not_a_remapping() {
+        assert!(!is_version_alias("a-1.0.0/dependencies/a-2.0.0/"));
+    }
 }
