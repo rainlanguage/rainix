@@ -63,6 +63,8 @@
 //       Nothing is stripped: a shell script reads the bytes on disk. Which
 //       files are prompts and what they may weigh is per-repo, so both are an
 //       input, and a glob matching nothing is an error rather than a pass.
+//   generated-dir
+//       print the one directory generated Solidity sources live in.
 //   codegen-declaration mark --state <file> [--root <dir>]
 //   codegen-declaration verify --state <file> --log <file> [--root <dir>]
 //       fail if a codegen hook declared a generated path that was then not
@@ -81,7 +83,7 @@
 //       always fails. Semantics: install_staged_config.rs.
 //   snapshots-append-only [--base <ref>] [--root <dir>]
 //       fail unless every existing per-tag deploy-pin snapshot under
-//       <root>/<tag>/ (default root src/generated, base origin/main) survives
+//       <root>/<tag>/ (default root `generated-dir`, base origin/main) survives
 //       verbatim as the start of a HEAD file in the same tag dir, at its own
 //       path or a path the branch added (a rename). A release ADDS a new
 //       <tag>, never edits an existing one. Needs the base ref
@@ -125,7 +127,7 @@
 //       fails over instead of reddening every suite in the org. Candidates come
 //       from the RAINIX_RPC_SECRET_<NET> / RAINIX_RPC_VARS_<NET> env vars merged
 //       with hardcoded public archive defaults. Never prints a candidate URL.
-//   release-guard --version <x.y.z> [--root <src/generated>] [--foundry <foundry.toml>]
+//   release-guard --version <x.y.z> [--root <dir>] [--foundry <foundry.toml>]
 //       Fail-closed publish guard for rainix-tag-release's push-free deploy flow:
 //       refuse to publish a tag whose commit did not actually cut this release's
 //       snapshot. Verifies foundry.toml's [package].version equals the tag
@@ -197,6 +199,8 @@ mod subgraph_targets;
 mod verify_status_recheck;
 
 use std::path::Path;
+/// The one directory generated Solidity sources live in; every site reads it here or via `generated-dir`.
+pub(crate) const GENERATED_DIR: &str = "src/generated";
 
 /// Print a GitHub Actions error annotation and exit nonzero. Shared by every
 /// subcommand, so it lives at the crate root (`crate::fail`).
@@ -412,6 +416,7 @@ fn main() {
                 .unwrap_or_else(|| fail("soldeer-gate: --package <name> required"));
             soldeer_gate::run(&pkg, flag(&args, "--github-output").as_deref());
         }
+        "generated-dir" => println!("{GENERATED_DIR}"),
         "codegen-declaration" => {
             let root = flag(&args, "--root").unwrap_or_else(|| ".".to_string());
             let state = flag(&args, "--state")
@@ -439,7 +444,7 @@ fn main() {
         }
         "snapshots-append-only" => {
             let base = flag(&args, "--base").unwrap_or_else(|| "origin/main".to_string());
-            let root = flag(&args, "--root").unwrap_or_else(|| "src/generated".to_string());
+            let root = flag(&args, "--root").unwrap_or_else(|| GENERATED_DIR.to_string());
             match frozen_snapshots::check(Path::new("."), &base, &root) {
                 Err(e) => fail(&e),
                 Ok(offenders) if offenders.is_empty() => println!("snapshots-append-only: clean"),
@@ -454,7 +459,7 @@ fn main() {
         "release-guard" => {
             let version = flag(&args, "--version")
                 .unwrap_or_else(|| fail("release-guard: --version <x.y.z> required"));
-            let root = flag(&args, "--root").unwrap_or_else(|| "src/generated".to_string());
+            let root = flag(&args, "--root").unwrap_or_else(|| GENERATED_DIR.to_string());
             let foundry = flag(&args, "--foundry").unwrap_or_else(|| "foundry.toml".to_string());
             release_guard::run(&version, &root, &foundry);
         }
@@ -554,8 +559,8 @@ fn main() {
             eprintln!(
                 "rainix-static: unknown subcommand {other:?} \
                  (available: no-submodules, relative-src-imports, agent-context-cap, prompt-cap, \
-                 comment-loc-cap, codegen-declaration, install-staged-config, snapshots-append-only, \
-                 mutation-ledger, ci-gate, soldeer-gate, rpc-preflight, release-guard, \
+                 comment-loc-cap, codegen-declaration, install-staged-config, generated-dir, \
+                 snapshots-append-only, mutation-ledger, ci-gate, soldeer-gate, rpc-preflight, release-guard, \
                  subgraph-probe, subgraph-build-hash, subgraph-targets, verify-status-recheck, \
                  safe-queue)"
             );

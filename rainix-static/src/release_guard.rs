@@ -316,7 +316,7 @@ fn fail_with(headline: &str, offenders: &[String]) -> ! {
 }
 
 /// The publish guard. `version` is the tag's version, `root` the snapshot root
-/// (default `src/generated`), `foundry` the manifest path (default
+/// (default the shared `crate::GENERATED_DIR`), `foundry` the manifest path (default
 /// `foundry.toml`). Fails loud and exits nonzero on the first violated
 /// invariant; prints `release-guard: clean …` and returns when all hold.
 pub(crate) fn run(version: &str, root: &str, foundry: &str) {

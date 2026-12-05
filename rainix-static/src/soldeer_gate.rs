@@ -98,15 +98,16 @@ fn strip_release_metadata(content: &[u8]) -> Vec<u8> {
 }
 
 /// Normalized content hash of a package's files. Excludes everything under
-/// `src/generated/` (per-release snapshots + generated aliasing libs — derived
-/// from source, and a fresh `<tag>/` dir appears every release, so hashing it
-/// would flag "changed" on every merge). Strips foundry.toml's release-metadata
-/// section (see `strip_release_metadata`) so release metadata is never content.
-/// Then hashes each remaining file as `name \0 content`, in byte-sorted name
-/// order, through one SHA-256 — so identical source yields an identical digest
-/// regardless of zip entry order.
+/// `crate::GENERATED_DIR` (per-release snapshots + generated aliasing libs —
+/// derived from source, and a fresh `<tag>/` dir appears every release, so
+/// hashing it would flag "changed" on every merge). Strips foundry.toml's
+/// release-metadata section (see `strip_release_metadata`) so release metadata
+/// is never content. Then hashes each remaining file as `name \0 content`, in
+/// byte-sorted name order, through one SHA-256 — so identical source yields an
+/// identical digest regardless of zip entry order.
 fn norm_hash(entries: &mut Vec<Entry>) -> String {
-    entries.retain(|(name, _)| !name.starts_with("src/generated/"));
+    let generated = format!("{}/", crate::GENERATED_DIR);
+    entries.retain(|(name, _)| !name.starts_with(&generated));
     for (name, content) in entries.iter_mut() {
         if name == "foundry.toml" {
             *content = strip_release_metadata(content);
@@ -605,18 +606,34 @@ mod tests {
         assert_ne!(norm_hash(&mut a), norm_hash(&mut b));
     }
 
+    /// Moving the canonical dir must move the exclusion, or every regeneration republishes.
     #[test]
-    fn norm_hash_excludes_generated() {
+    fn norm_hash_excludes_the_canonical_generated_dir() {
         let base = ("src/A.sol".to_string(), b"contract A {}".to_vec());
         let mut without = vec![base.clone()];
         let mut with_gen = vec![
             base,
             (
-                "src/generated/0_1_0/A.sol".to_string(),
+                format!("{}/0_1_0/A.sol", crate::GENERATED_DIR),
                 b"address constant X = 1;".to_vec(),
             ),
         ];
         assert_eq!(norm_hash(&mut without), norm_hash(&mut with_gen));
+    }
+
+    /// A sibling sharing the dir's name prefix is hand-written source, so it still counts.
+    #[test]
+    fn norm_hash_excludes_only_that_dir() {
+        let base = ("src/A.sol".to_string(), b"contract A {}".to_vec());
+        let mut without = vec![base.clone()];
+        let mut with_sibling = vec![
+            base,
+            (
+                format!("{}Legacy/A.sol", crate::GENERATED_DIR),
+                b"contract Legacy {}".to_vec(),
+            ),
+        ];
+        assert_ne!(norm_hash(&mut without), norm_hash(&mut with_sibling));
     }
 
     #[test]

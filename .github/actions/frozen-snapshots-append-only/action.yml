@@ -8,6 +8,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        # Run from this action's own checkout so the check matches the action version, not the caller's RAINIX_SHA.
+        RAINIX_STATIC="path:$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)#rainix-static"
+        GENERATED_DIR="$(nix run "$RAINIX_STATIC" -- generated-dir)"
         # Nothing to enforce if the repo carries no generated record at all — a
         # library repo, which has no per-tag deploy-pin snapshots.
         #
@@ -26,7 +29,7 @@ runs:
         # fetching in every sol repo in the org, including the ones whose
         # default branch is not `main`. Left as is, narrowly: deleting one
         # frozen snapshot, or the tag dir holding it, is caught.
-        if [ ! -d src/generated ]; then
+        if [ ! -d "$GENERATED_DIR" ]; then
           echo "snapshots-append-only: no generated record; skip"
           exit 0
         fi
@@ -39,8 +42,6 @@ runs:
           git fetch --no-tags --unshallow origin
         fi
         git fetch --no-tags origin "$BASE_REF"
-        # path: ref runs the check from THIS composite's own checkout, so the
-        # check version always matches the action version (same pattern as
-        # no-submodules) regardless of any RAINIX_SHA the caller pins.
-        nix run "path:$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)#rainix-static" -- \
+        # No --root: the subcommand defaults to the same GENERATED_DIR read above.
+        nix run "$RAINIX_STATIC" -- \
           snapshots-append-only --base "origin/$BASE_REF"

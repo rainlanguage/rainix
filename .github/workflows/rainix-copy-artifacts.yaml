@@ -51,15 +51,21 @@ jobs:
         run: |
           set -euo pipefail
           nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c ./script/build-meta.sh | tee -a "$RUNNER_TEMP/rainix-codegen.log"
+      # Runs from the action's own checkout: the RAINIX_SHA-pinned shell predates `generated-dir`.
+      - name: Read generated dir
+        id: generated-dir
+        uses: rainlanguage/rainix/.github/actions/generated-dir@main
       # Committed generated sources must be regenerable here, or the currency
       # check below passes without checking anything. The codegen script is
       # `script/Build.sol`, matched exactly: a repo that renames or drops it
       # goes red rather than skipping regeneration and reporting green.
       - name: Regenerate generated sources
+        env:
+          GENERATED_DIR: ${{ steps.generated-dir.outputs.dir }}
         run: |
           set -euo pipefail
-          if [ -d src/generated ] && [ ! -f script/Build.sol ]; then
-            echo "::error::src/generated/ is committed but script/Build.sol was not found, so the committed sources cannot be currency checked here. The codegen script must be script/Build.sol."
+          if [ -d "$GENERATED_DIR" ] && [ ! -f script/Build.sol ]; then
+            echo "::error::$GENERATED_DIR/ is committed but script/Build.sol was not found, so the committed sources cannot be currency checked here. The codegen script must be script/Build.sol."
             exit 1
           fi
           if [ -f script/Build.sol ]; then

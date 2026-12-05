@@ -1,0 +1,17 @@
+name: generated-dir
+description: >-
+  Outputs the one directory generated Solidity sources live in, as reported by `rainix-static generated-dir` built from this action's own checkout.
+outputs:
+  dir:
+    description: The generated sources directory, relative to the repo root.
+    value: ${{ steps.dir.outputs.dir }}
+runs:
+  using: composite
+  steps:
+    - id: dir
+      name: Read generated dir
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$(nix run "path:$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)#rainix-static" -- generated-dir)"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
