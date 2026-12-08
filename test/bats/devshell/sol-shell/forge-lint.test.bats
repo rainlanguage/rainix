@@ -19,7 +19,7 @@ setup() {
 [profile.default]
 src = "src"
 out = "out"
-solc = "$(command -v solc)"
+solc = "$(command -v solc-0.8.25)"
 EOF
 }
 
