@@ -17,12 +17,17 @@
 //       fail unless the repo's own committed .gitignore ignores .env (per
 //       `git check-ignore`; global excludes and .git/info/exclude do not
 //       count) and no file named .env is tracked.
+//   no-script-candidates [build-info-dir]
+//       fail if a script/**/*.s.sol resolves to a *_CANDIDATE* declaration.
 //   relative-src-imports [dir]
 //       fail if a tracked src/**/*.sol imports through a path whose first segment
 //       is an entry of the repo root (src/, test/, dependencies/, ...): the
 //       published package resolves it against the consumer's root. Root
 //       entries are read from disk (dependencies/ is gitignored), so run it
 //       after `forge soldeer install`. Outside a git repo it is an error.
+//   no-cross-repo-candidates [dir]
+//       fail if a .sol under src/, script/ or test/ imports another package's
+//       src/generated/candidate/ through a soldeer dependency path.
 //   no-version-alias-remappings [dir]
 //       fail if a foundry.toml `remappings` entry or remappings.txt line maps
 //       `<package>-<version>/` onto another version of the same package.
@@ -183,6 +188,8 @@ mod env_ignored;
 mod frozen_snapshots;
 mod install_staged_config;
 mod mutation_ledger;
+mod no_cross_repo_candidates;
+mod no_script_candidates;
 mod no_submodules;
 mod no_version_alias_remappings;
 mod prompt_cap;
@@ -275,6 +282,34 @@ fn main() {
                     println!("{line}");
                 }
                 std::process::exit(1);
+            }
+        }
+        "no-script-candidates" => {
+            let dir = Path::new(args.get(2).map(String::as_str).unwrap_or("out/build-info"));
+            match no_script_candidates::check(dir) {
+                Err(e) => fail(&format!("no-script-candidates: {e}")),
+                Ok(offenders) if offenders.is_empty() => println!("no-script-candidates: clean"),
+                Ok(offenders) => {
+                    for line in offenders {
+                        println!("{line}");
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
+        "no-cross-repo-candidates" => {
+            let dir = Path::new(args.get(2).map(String::as_str).unwrap_or("."));
+            match no_cross_repo_candidates::check(dir) {
+                Err(e) => fail(&format!("no-cross-repo-candidates: {e}")),
+                Ok(offenders) if offenders.is_empty() => {
+                    println!("no-cross-repo-candidates: clean")
+                }
+                Ok(offenders) => {
+                    for line in offenders {
+                        println!("{line}");
+                    }
+                    std::process::exit(1);
+                }
             }
         }
         "no-version-alias-remappings" => {
@@ -553,7 +588,7 @@ fn main() {
         other => {
             eprintln!(
                 "rainix-static: unknown subcommand {other:?} \
-                 (available: no-submodules, relative-src-imports, agent-context-cap, prompt-cap, \
+                 (available: no-submodules, no-script-candidates, no-cross-repo-candidates, relative-src-imports, agent-context-cap, prompt-cap, \
                  comment-loc-cap, codegen-declaration, install-staged-config, snapshots-append-only, \
                  mutation-ledger, ci-gate, soldeer-gate, rpc-preflight, release-guard, \
                  subgraph-probe, subgraph-build-hash, subgraph-targets, verify-status-recheck, \
