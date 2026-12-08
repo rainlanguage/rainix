@@ -81,7 +81,6 @@ jobs:
           build-info: ${{ runner.temp }}/build-info
       # Another package's candidate moves with its source; import its frozen tag.
       - uses: rainlanguage/rainix/.github/actions/no-cross-repo-candidates@main
->>>>>>> origin/main
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c slither .
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge fmt --check
       # forge's own linter. `forge lint` alone ALWAYS exits 0 — it prints its
