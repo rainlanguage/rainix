@@ -4,7 +4,6 @@
 use std::path::Path;
 
 const ROOTS: [&str; 3] = ["src", "script", "test"];
-const SKIP: [&str; 4] = ["dependencies", "lib", "out", "cache"];
 const CANDIDATE: &str = "src/generated/candidate/";
 
 /// A package's `src/generated/candidate/` moves with its source, so importing
@@ -51,9 +50,7 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
-            if !SKIP.contains(&name.as_str()) {
-                walk(base, &path, out)?;
-            }
+            walk(base, &path, out)?;
         } else if name.ends_with(".sol") {
             let rel = path.strip_prefix(base).unwrap_or(&path);
             out.push(rel.to_string_lossy().into_owned());
@@ -222,15 +219,21 @@ mod tests {
         );
         add(
             &d,
-            "src/lib/X.sol",
-            "import \"foo-1.0.0/src/generated/candidate/X.sol\";\n",
-        );
-        add(
-            &d,
             "dependencies/foo-1.0.0/src/Y.sol",
             "import \"bar-1.0.0/src/generated/candidate/X.sol\";\n",
         );
         assert!(check(&d).unwrap().is_empty());
+    }
+
+    #[test]
+    fn nested_lib_dir_is_scanned() {
+        let d = tmp();
+        add(
+            &d,
+            "src/lib/X.sol",
+            "import \"foo-1.0.0/src/generated/candidate/X.sol\";\n",
+        );
+        assert_eq!(check(&d).unwrap().len(), 2);
     }
 
     #[test]
