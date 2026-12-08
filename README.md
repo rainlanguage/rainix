@@ -114,6 +114,12 @@ without `remappings.txt`, so such an import resolves against the consumer's
 root. Import relatively (`./`, `../`) or through the versioned dependency name
 (`forge-std-1.17.0/…`).
 
+Also fails when a `foundry.toml` `remappings` entry or a `remappings.txt` line
+maps one version of a package onto another version of the same package
+(`rain-deploy-0.1.37/=dependencies/rain-deploy-0.1.47/`;
+`rainix-static no-version-alias-remappings`). Release the importing package
+against the pinned version instead of aliasing it.
+
 #### rainix-sol-legal
 
 `.github/workflows/rainix-sol-legal.yaml` runs `rainix-sol-legal` (`reuse lint`)

@@ -504,6 +504,7 @@
             bats test/bats/action/codegen-declaration.test.bats
             bats test/bats/action/install-staged-config.test.bats
             bats test/bats/action/relative-src-imports.test.bats
+            bats test/bats/action/no-version-alias-remappings.test.bats
             bats test/bats/action/verify-status-recheck.test.bats
             bats test/bats/task/skip-simulation.test.bats
             bats test/bats/task/subgraph-build.test.bats
@@ -515,12 +516,14 @@
             bats test/bats/workflow/rainix-sol-static.test.bats
             bats test/bats/workflow/rainix-rs-static.test.bats
             bats test/bats/workflow/rainix-copy-artifacts.test.bats
+            bats test/bats/workflow/copy-artifacts-currency.test.bats
             bats test/bats/workflow/rainix-manual-sol-artifacts.test.bats
             bats test/bats/workflow/rainix-manual-sol-verify.test.bats
             bats test/bats/workflow/rainix-subgraph-deploy.test.bats
             bats test/bats/workflow/rainix-run-script.test.bats
             bats test/bats/workflow/rainix-manual-broadcast.test.bats
             bats test/bats/workflow/test-yml.test.bats
+            bats test/bats/workflow/rainix-tag-release.test.bats
           '';
           additionalBuildInputs = [ pkgs.bats ] ++ sol-build-inputs ++ node-build-inputs;
         };

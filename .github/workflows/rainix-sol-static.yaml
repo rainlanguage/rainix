@@ -69,6 +69,9 @@ jobs:
       # the published package; src/ imports are relative. After the install:
       # `dependencies/` is a root entry only once it exists.
       - uses: rainlanguage/rainix/.github/actions/relative-src-imports@main
+      # A remapping that maps one package version onto another compiles code
+      # against bytes nobody pinned; the importing package releases instead.
+      - uses: rainlanguage/rainix/.github/actions/no-version-alias-remappings@main
       # Scripts are prod once merged, so they may not resolve to a moving candidate.
       - if: hashFiles('script/**/*.s.sol') != ''
         run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge build --skip './test/**' --build-info --build-info-path "$RUNNER_TEMP/build-info"
@@ -76,6 +79,9 @@ jobs:
         uses: rainlanguage/rainix/.github/actions/no-script-candidates@main
         with:
           build-info: ${{ runner.temp }}/build-info
+      # Another package's candidate moves with its source; import its frozen tag.
+      - uses: rainlanguage/rainix/.github/actions/no-cross-repo-candidates@main
+>>>>>>> origin/main
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c slither .
       - run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge fmt --check
       # forge's own linter. `forge lint` alone ALWAYS exits 0 — it prints its

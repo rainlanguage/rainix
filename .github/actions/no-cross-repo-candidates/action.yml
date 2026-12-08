@@ -1,0 +1,11 @@
+name: no-cross-repo-candidates
+description: >-
+  Fails when a .sol file under src/, script/ or test/ imports another package's rolling candidate pins through a soldeer dependency path (<name>-<semver>/src/generated/candidate/ or dependencies/.../src/generated/candidate/). Import the frozen <tag>/ dir instead.
+runs:
+  using: composite
+  steps:
+    - name: Check no cross-repo candidate imports
+      shell: bash
+      run: |
+        set -euo pipefail
+        nix run "path:$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)#rainix-static" -- no-cross-repo-candidates .

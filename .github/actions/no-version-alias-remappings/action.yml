@@ -1,0 +1,11 @@
+name: no-version-alias-remappings
+description: >-
+  Fails when a foundry.toml remapping or remappings.txt line maps one version of a soldeer package onto another version of the same package (rain-deploy-0.1.37/=dependencies/rain-deploy-0.1.47/). Release the importing package against the pinned version instead.
+runs:
+  using: composite
+  steps:
+    - name: Check remappings alias no package versions
+      shell: bash
+      run: |
+        set -euo pipefail
+        nix run "path:$(cd "$GITHUB_ACTION_PATH/../../.." && pwd)#rainix-static" -- no-version-alias-remappings .
