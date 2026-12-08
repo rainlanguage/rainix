@@ -238,8 +238,14 @@ mod tests {
 
     #[test]
     fn unversioned_first_segment_is_not_a_dependency() {
-        assert!(!is_cross_repo_candidate("forge-std/src/generated/candidate/X.sol"));
-        assert!(!is_cross_repo_candidate("foo-1.0/src/generated/candidate/X.sol"));
-        assert!(is_cross_repo_candidate("foo-bar-10.0.1/src/generated/candidate/X.sol"));
+        assert!(!is_cross_repo_candidate(
+            "forge-std/src/generated/candidate/X.sol"
+        ));
+        assert!(!is_cross_repo_candidate(
+            "foo-1.0/src/generated/candidate/X.sol"
+        ));
+        assert!(is_cross_repo_candidate(
+            "foo-bar-10.0.1/src/generated/candidate/X.sol"
+        ));
     }
 }
