@@ -84,17 +84,15 @@ jobs:
       - uses: rainlanguage/rainix/.github/actions/nix-cachix-setup@main
         with:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      # Cache Foundry's incremental compilation cache + artifacts so unchanged
-      # contracts aren't recompiled (forge build is the dominant CI cost).
+      # Exact key only: forge never deletes artifacts it stops writing, so a
+      # partial restore would leave stale ones in out/ beside fresh ones.
       - name: Cache Foundry build
         uses: rainlanguage/rainix/.github/actions/cache@main
         with:
           path: |
             cache
             out
-          key: foundry-full-${{ runner.os }}-${{ hashFiles('src/**/*.sol', 'test/**/*.sol', 'script/**/*.sol', 'foundry.toml', 'soldeer.lock', 'remappings.txt') }}
-          restore-keys: |
-            foundry-full-${{ runner.os }}-
+          key: foundry-exact-${{ runner.os }}-${{ env.RAINIX_SHA }}-${{ hashFiles('src/**/*.sol', 'test/**/*.sol', 'script/**/*.sol', 'foundry.toml', 'soldeer.lock', 'remappings.txt') }}
       - name: Install soldeer dependencies
         if: hashFiles('soldeer.lock') != ''
         run: nix develop github:rainlanguage/rainix/${{ env.RAINIX_SHA }}#sol-shell -c forge soldeer install

@@ -57,8 +57,8 @@ jobs:
       - uses: rainlanguage/rainix/.github/actions/nix-cachix-setup@main
         with:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      # Cache Foundry's incremental compilation cache + artifacts so unchanged
-      # contracts aren't recompiled (forge build is the dominant CI cost).
+      # Exact key only: forge never deletes artifacts it stops writing, so a
+      # partial restore would leave stale ones in out/ beside fresh ones.
       #
       # Allowlisted to the tasks that run a FULL `forge build`. `slither .`
       # builds `--skip ./test/** ./script/**` and `forge lint` writes AST-only
@@ -75,9 +75,7 @@ jobs:
           path: |
             cache
             out
-          key: foundry-full-${{ runner.os }}-${{ hashFiles('src/**/*.sol', 'test/**/*.sol', 'script/**/*.sol', 'foundry.toml', 'soldeer.lock', 'remappings.txt') }}
-          restore-keys: |
-            foundry-full-${{ runner.os }}-
+          key: foundry-exact-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}-${{ hashFiles('src/**/*.sol', 'test/**/*.sol', 'script/**/*.sol', 'foundry.toml', 'soldeer.lock', 'remappings.txt') }}
       - run: nix develop ../.. --command forge soldeer install
       # rainix-sol-artifacts runs hermetically here: with no ETH_RPC_URL the
       # task deploys against its own ephemeral anvil, so this job needs no RPC
