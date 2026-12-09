@@ -57,8 +57,8 @@ jobs:
       # artifacts holding only `abi` and `id` — no bytecode — while recording
       # them in `cache/solidity-files-cache.json` as compiled; the dirty check
       # asks whether the artifact file exists, not whether it has bytecode.
-      # `foundry-full-` is ONE namespace shared by every sol workflow through
-      # its restore-keys prefix, so a save from here lands in rainix-sol-test,
+      # `foundry-exact-` is ONE key shared by every sol workflow building the
+      # same sources, so a save from here lands in rainix-sol-test,
       # which is then told "No files changed, compilation skipped" and reverts
       # every `vm.getCode` against a test/ or script/ contract with `no
       # bytecode for contract`. Only a full `forge build` may write that key.
