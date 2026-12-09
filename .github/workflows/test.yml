@@ -64,7 +64,7 @@ jobs:
       # builds `--skip ./test/** ./script/**` and `forge lint` writes AST-only
       # artifacts with no bytecode, so either leaves an `out/` that
       # `cache/solidity-files-cache.json` nonetheless calls complete; saving
-      # that into the shared `foundry-full-` namespace hands it to `forge test
+      # that into the shared `foundry-exact-` namespace hands it to `forge test
       # -vvv` on a later run, which then skips compilation and reverts every
       # `vm.getCode`. rainix-sol-static drops this step outright for the same
       # reason — it has no full-build task to keep it for.

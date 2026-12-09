@@ -43,7 +43,7 @@ setup() {
 # The job runs `slither .`, which shells out to `forge clean` and then builds
 # `--skip ./test/** ./script/**`, and `forge lint`, which writes AST-only
 # artifacts with no bytecode. Neither leaves an `out/` a `forge test` can use,
-# and `foundry-full-` is one namespace every sol workflow prefix-matches, so a
+# and `foundry-exact-` is one key every sol workflow building the same sources shares, so a
 # save from here is restored by rainix-sol-test — which then skips compilation
 # and reverts every `vm.getCode` against a test/ or script/ contract.
 @test "rainix-sol-static writes no shared foundry build cache" {
