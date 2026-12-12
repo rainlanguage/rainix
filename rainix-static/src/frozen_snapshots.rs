@@ -13,9 +13,12 @@
 //! rename). Anything after the prefix is an addition — a later top-level
 //! declaration cannot change the value of a constant before it — so appending
 //! is allowed; editing, truncating or moving a snapshot to another tag dir is
-//! not. The `DEPENDENCIES` declaration and its NatSpec are not frozen: both
-//! sides are compared without them, so a snapshot may re-encode, drop or gain
-//! that one constant while every other byte stays frozen. A snapshot that is
+//! not. The `DEPENDENCIES` and `NETWORK_DEPENDENCIES` declarations and their
+//! NatSpec are not frozen: both sides are compared without them, so a snapshot
+//! may re-encode, drop or gain them, or replace `NETWORK_DEPENDENCIES` with
+//! `DEPENDENCIES`, while every other byte stays frozen. `DEPENDENCIES` is the
+//! one canonical dependency constant: any snapshot at HEAD that still declares
+//! `NETWORK_DEPENDENCIES` is flagged, whether or not the branch changed it. A snapshot that is
 //! not a regular file on the base has no frozen bytes, so any change to it is
 //! flagged. Each added file carries at most one renamed snapshot, and
 //! deletions are paired with added files by a maximum one-to-one matching.
@@ -89,18 +92,42 @@ pub(crate) fn parse_changes(diff: &str) -> Vec<Change> {
     changes
 }
 
-/// `src` without its top-level `bytes constant DEPENDENCIES = …;` declaration
-/// and the NatSpec immediately above it. The removed span runs from just after
+/// `src` without its top-level `bytes constant DEPENDENCIES = …;` or
+/// `bytes constant NETWORK_DEPENDENCIES = …;` declarations and the NatSpec
+/// immediately above each. The removed span runs from just after
 /// the last code or non-NatSpec comment before the declaration's NatSpec up to
 /// and including the declaration's `;`, so adding or dropping the declaration
 /// and the blank line before it leaves the rest identical.
 ///
 /// Declarations are found by lexing: comments and string literals are skipped,
 /// and only a statement at brace depth 0 whose first tokens are `bytes`,
-/// `constant`, `DEPENDENCIES`, `=` is removed. The token inside a comment or
+/// `constant`, `DEPENDENCIES` or `NETWORK_DEPENDENCIES`, `=` is removed. The token inside a comment or
 /// another constant's value never matches.
 pub(crate) fn without_dependencies(src: &[u8]) -> Vec<u8> {
-    const HEAD: [&[u8]; 4] = [b"bytes", b"constant", b"DEPENDENCIES", b"="];
+    let mut out = Vec::with_capacity(src.len());
+    let mut kept = 0;
+    for (from, to, _) in dependency_declarations(src) {
+        out.extend_from_slice(&src[kept..from]);
+        kept = to;
+    }
+    out.extend_from_slice(&src[kept..]);
+    out
+}
+
+/// True if `src` declares the non-canonical top-level `NETWORK_DEPENDENCIES`.
+pub(crate) fn declares_network_dependencies(src: &[u8]) -> bool {
+    dependency_declarations(src)
+        .iter()
+        .any(|&(_, _, name)| name == NETWORK_DEPENDENCIES)
+}
+
+const NETWORK_DEPENDENCIES: &[u8] = b"NETWORK_DEPENDENCIES";
+
+/// The `(from, to, name)` span of every top-level `bytes constant DEPENDENCIES`
+/// or `NETWORK_DEPENDENCIES` declaration in `src`, NatSpec included.
+fn dependency_declarations(src: &[u8]) -> Vec<(usize, usize, &[u8])> {
+    const NAMES: [&[u8]; 2] = [b"DEPENDENCIES", NETWORK_DEPENDENCIES];
+    const HEAD_LEN: usize = 4;
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let mut spans = Vec::new();
     let mut depth = 0usize;
@@ -160,7 +187,7 @@ pub(crate) fn without_dependencies(src: &[u8]) -> Vec<u8> {
                 stmt = Some(run_from);
                 tokens.clear();
             }
-            if tokens.len() < HEAD.len() {
+            if tokens.len() < HEAD_LEN {
                 tokens.push(&src[start..i]);
             }
         }
@@ -179,20 +206,15 @@ pub(crate) fn without_dependencies(src: &[u8]) -> Vec<u8> {
         };
         if ends {
             if let Some(from) = stmt.take() {
-                if tokens == HEAD {
-                    spans.push((from, i));
+                if let [b"bytes", b"constant", name, b"="] = tokens[..] {
+                    if NAMES.contains(&name) {
+                        spans.push((from, i, name));
+                    }
                 }
             }
         }
     }
-    let mut out = Vec::with_capacity(src.len());
-    let mut kept = 0;
-    for (from, to) in spans {
-        out.extend_from_slice(&src[kept..from]);
-        kept = to;
-    }
-    out.extend_from_slice(&src[kept..]);
-    out
+    spans
 }
 
 fn offender(verb: &str, path: &str, root: &str) -> String {
@@ -236,7 +258,7 @@ fn augment(
 /// every changed snapshot that is a regular file at HEAD. A path missing from
 /// `base` has no frozen bytes to keep, and one missing from `head` cannot keep
 /// any, so a symlink whose target text matches a snapshot never passes as it.
-/// Both sides are compared without their `DEPENDENCIES` declaration.
+/// Both sides are compared without their dependency declarations.
 ///
 /// Deleted snapshots are paired with added files by a maximum one-to-one
 /// matching, so the order of `changes` cannot strand a deletion that has a
@@ -294,6 +316,21 @@ pub(crate) fn find_offenders(
     out
 }
 
+/// The offenders among the snapshots at HEAD (`head`, path to bytes): every one
+/// that declares the non-canonical `NETWORK_DEPENDENCIES`.
+pub(crate) fn find_non_canonical(head: &BTreeMap<String, Vec<u8>>, root: &str) -> Vec<String> {
+    head.iter()
+        .filter(|(path, bytes)| is_snapshot(path, root) && declares_network_dependencies(bytes))
+        .map(|(path, _)| {
+            format!(
+                "ERROR: snapshot {path} declares NETWORK_DEPENDENCIES, a non-canonical \
+                 dependency constant. Regenerate it as `bytes constant DEPENDENCIES = \
+                 abi.encode(NetworkDependency[])`; every other byte stays frozen."
+            )
+        })
+        .collect()
+}
+
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
         .current_dir(dir)
@@ -346,7 +383,20 @@ pub(crate) fn check(dir: &Path, base: &str, root: &str) -> Result<Vec<String>, S
             head_content.insert(change.path.clone(), bytes);
         }
     }
-    Ok(find_offenders(&changes, root, &base_content, &head_content))
+    let mut out = find_offenders(&changes, root, &base_content, &head_content);
+    let tree = git(dir, &["ls-tree", "-r", "-z", "HEAD", "--", root])?;
+    let mut snapshots = BTreeMap::new();
+    for entry in String::from_utf8_lossy(&tree).split('\0') {
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        if is_regular(meta.split(' ').next().unwrap_or("")) && is_snapshot(path, root) {
+            let bytes = git(dir, &["show", &format!("HEAD:{path}")])?;
+            snapshots.insert(path.to_string(), bytes);
+        }
+    }
+    out.extend(find_non_canonical(&snapshots, root));
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -649,6 +699,65 @@ mod tests {
                 assert_eq!(off, Vec::<String>::new(), "{base:?} -> {head:?}");
             }
         }
+    }
+
+    const DEPS_NETWORK: &str = "\n/// @dev What MUST already be on each network before this release can be\n\
+         /// broadcast there.\n\
+         bytes constant NETWORK_DEPENDENCIES =\n    hex\"00000000000000000000000000000000000000000000000000000000000000200002\";\n";
+
+    #[test]
+    fn replacing_network_dependencies_with_dependencies_passes() {
+        for (base, head) in [(DEPS_NETWORK, DEPS_REENCODED), (DEPS_NETWORK, "")] {
+            for off in in_place_and_renamed(&snapshot("6080", base), &snapshot("6080", head)) {
+                assert_eq!(off, Vec::<String>::new(), "{base:?} -> {head:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_network_dependencies_does_not_unfreeze_another_constant() {
+        for (base, head) in [
+            (snapshot("6080", DEPS_NETWORK), snapshot("6081", DEPS_REENCODED)),
+            (
+                format!("{}// x\n", snapshot("6080", DEPS_NETWORK)),
+                format!("{}// y\n", snapshot("6080", DEPS_REENCODED)),
+            ),
+        ] {
+            let [in_place, renamed] = in_place_and_renamed(&base, &head);
+            assert_eq!(in_place.len(), 1, "{head:?}");
+            assert!(in_place[0].contains("modified frozen snapshot src/generated/0_1_4/A.sol"));
+            assert_eq!(renamed.len(), 1, "{head:?}");
+            assert!(renamed[0].contains("deleted frozen snapshot src/generated/0_1_4/A.pointers.sol"));
+        }
+    }
+
+    #[test]
+    fn network_dependencies_at_head_is_non_canonical() {
+        let head = content(&[
+            ("src/generated/0_1_4/A.sol", snapshot("6080", DEPS_NETWORK).as_str()),
+            ("src/generated/0_1_4/B.sol", snapshot("6080", DEPS_REENCODED).as_str()),
+            ("src/generated/0_1_4/C.sol", "// bytes constant NETWORK_DEPENDENCIES = hex\"00\";\n"),
+            ("src/generated/0_1_4/D.sol", "bytes constant NETWORK_DEPENDENCIES_V2 = hex\"00\";\n"),
+            ("src/generated/LibProdDeployCurrent.sol", snapshot("6080", DEPS_NETWORK).as_str()),
+        ]);
+        let off = find_non_canonical(&head, ROOT);
+        assert_eq!(off.len(), 1, "{off:#?}");
+        assert!(off[0].contains("snapshot src/generated/0_1_4/A.sol declares NETWORK_DEPENDENCIES"));
+        assert!(off[0].contains("as `bytes constant DEPENDENCIES ="));
+    }
+
+    #[test]
+    fn an_unchanged_network_dependencies_snapshot_in_a_real_repo_fails() {
+        let repo = Repo::new("network-deps");
+        repo.write(&format!("{ROOT}/0_1_4/A.sol"), &snapshot("6080", DEPS_NETWORK));
+        repo.write(&format!("{ROOT}/0_1_4/B.sol"), &snapshot("6080", DEPS_NETWORK));
+        repo.commit_all();
+        repo.branch();
+        repo.write(&format!("{ROOT}/0_1_4/B.sol"), &snapshot("6080", DEPS_REENCODED));
+        repo.commit_all();
+        let off = repo.offenders();
+        assert_eq!(off.len(), 1, "{off:#?}");
+        assert!(off[0].contains(&format!("snapshot {ROOT}/0_1_4/A.sol declares NETWORK_DEPENDENCIES")));
     }
 
     #[test]
