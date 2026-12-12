@@ -347,7 +347,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-/// Diff `base...HEAD` in the repository at `dir` and return the offenders.
+/// Diff `base...HEAD` in the repository at `dir` and return the offenders,
+/// plus every snapshot at HEAD that declares `NETWORK_DEPENDENCIES`, changed or not.
 /// `base` must already be fetched (in CI, `git fetch origin <base>` first).
 /// Returns `Err` if git fails.
 pub(crate) fn check(dir: &Path, base: &str, root: &str) -> Result<Vec<String>, String> {
@@ -855,6 +856,7 @@ mod tests {
             "\n\n/// @dev D.\n/// more.\nbytes constant DEPENDENCIES =\n    hex\"00\";",
             "\n\n/** @dev D. */\nbytes  constant\tDEPENDENCIES=hex\"00\";",
             "\nbytes constant DEPENDENCIES = abi.encode(\"}\", ';');",
+            "\n\n/// @dev N.\nbytes constant NETWORK_DEPENDENCIES =\n    hex\"00\";",
         ] {
             let src = format!("{kept}{decl}{tail}");
             assert_eq!(
