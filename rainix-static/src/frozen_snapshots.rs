@@ -718,7 +718,10 @@ mod tests {
     #[test]
     fn replacing_network_dependencies_does_not_unfreeze_another_constant() {
         for (base, head) in [
-            (snapshot("6080", DEPS_NETWORK), snapshot("6081", DEPS_REENCODED)),
+            (
+                snapshot("6080", DEPS_NETWORK),
+                snapshot("6081", DEPS_REENCODED),
+            ),
             (
                 format!("{}// x\n", snapshot("6080", DEPS_NETWORK)),
                 format!("{}// y\n", snapshot("6080", DEPS_REENCODED)),
@@ -728,18 +731,35 @@ mod tests {
             assert_eq!(in_place.len(), 1, "{head:?}");
             assert!(in_place[0].contains("modified frozen snapshot src/generated/0_1_4/A.sol"));
             assert_eq!(renamed.len(), 1, "{head:?}");
-            assert!(renamed[0].contains("deleted frozen snapshot src/generated/0_1_4/A.pointers.sol"));
+            assert!(
+                renamed[0].contains("deleted frozen snapshot src/generated/0_1_4/A.pointers.sol")
+            );
         }
     }
 
     #[test]
     fn network_dependencies_at_head_is_non_canonical() {
         let head = content(&[
-            ("src/generated/0_1_4/A.sol", snapshot("6080", DEPS_NETWORK).as_str()),
-            ("src/generated/0_1_4/B.sol", snapshot("6080", DEPS_REENCODED).as_str()),
-            ("src/generated/0_1_4/C.sol", "// bytes constant NETWORK_DEPENDENCIES = hex\"00\";\n"),
-            ("src/generated/0_1_4/D.sol", "bytes constant NETWORK_DEPENDENCIES_V2 = hex\"00\";\n"),
-            ("src/generated/LibProdDeployCurrent.sol", snapshot("6080", DEPS_NETWORK).as_str()),
+            (
+                "src/generated/0_1_4/A.sol",
+                snapshot("6080", DEPS_NETWORK).as_str(),
+            ),
+            (
+                "src/generated/0_1_4/B.sol",
+                snapshot("6080", DEPS_REENCODED).as_str(),
+            ),
+            (
+                "src/generated/0_1_4/C.sol",
+                "// bytes constant NETWORK_DEPENDENCIES = hex\"00\";\n",
+            ),
+            (
+                "src/generated/0_1_4/D.sol",
+                "bytes constant NETWORK_DEPENDENCIES_V2 = hex\"00\";\n",
+            ),
+            (
+                "src/generated/LibProdDeployCurrent.sol",
+                snapshot("6080", DEPS_NETWORK).as_str(),
+            ),
         ]);
         let off = find_non_canonical(&head, ROOT);
         assert_eq!(off.len(), 1, "{off:#?}");
@@ -750,15 +770,26 @@ mod tests {
     #[test]
     fn an_unchanged_network_dependencies_snapshot_in_a_real_repo_fails() {
         let repo = Repo::new("network-deps");
-        repo.write(&format!("{ROOT}/0_1_4/A.sol"), &snapshot("6080", DEPS_NETWORK));
-        repo.write(&format!("{ROOT}/0_1_4/B.sol"), &snapshot("6080", DEPS_NETWORK));
+        repo.write(
+            &format!("{ROOT}/0_1_4/A.sol"),
+            &snapshot("6080", DEPS_NETWORK),
+        );
+        repo.write(
+            &format!("{ROOT}/0_1_4/B.sol"),
+            &snapshot("6080", DEPS_NETWORK),
+        );
         repo.commit_all();
         repo.branch();
-        repo.write(&format!("{ROOT}/0_1_4/B.sol"), &snapshot("6080", DEPS_REENCODED));
+        repo.write(
+            &format!("{ROOT}/0_1_4/B.sol"),
+            &snapshot("6080", DEPS_REENCODED),
+        );
         repo.commit_all();
         let off = repo.offenders();
         assert_eq!(off.len(), 1, "{off:#?}");
-        assert!(off[0].contains(&format!("snapshot {ROOT}/0_1_4/A.sol declares NETWORK_DEPENDENCIES")));
+        assert!(off[0].contains(&format!(
+            "snapshot {ROOT}/0_1_4/A.sol declares NETWORK_DEPENDENCIES"
+        )));
     }
 
     #[test]
