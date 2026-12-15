@@ -22,7 +22,7 @@ setup() {
   echo "$tasks" | grep -qxF "$gate"
 }
 
-# The matrix shares ONE `foundry-full-` cache across every task, so the tasks
+# The matrix shares ONE `foundry-exact-` cache across every task, so the tasks
 # that leave `out/` partial — `slither .` builds `--skip ./test/** ./script/**`,
 # `forge lint` writes AST-only artifacts with no bytecode — must stay out of it
 # or `forge test -vvv` restores their leftovers and skips compilation. The gate
