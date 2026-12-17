@@ -162,7 +162,8 @@ fn nonce_of(v: Option<&Value>) -> Option<u64> {
 }
 
 fn tx_nonce(tx: &Value) -> Result<u64, String> {
-    nonce_of(tx.get("nonce")).ok_or_else(|| format!("queued transaction has no integer nonce: {tx}"))
+    nonce_of(tx.get("nonce"))
+        .ok_or_else(|| format!("queued transaction has no integer nonce: {tx}"))
 }
 
 fn field(tx: &Value, key: &str) -> Result<Value, String> {
@@ -222,7 +223,12 @@ pub(crate) fn check_service_nonce(info: &Value, nonce: u64) -> Result<(), String
 /// with no gap) and replays unchanged with the gas and refund fields at zero.
 /// Null `data` is written as `"0x"`, null `to` as the zero address; other
 /// values as the service gives them.
-pub(crate) fn build_queue(page: &Value, nonce: u64, safe: &str, chain_id: u64) -> Result<Value, String> {
+pub(crate) fn build_queue(
+    page: &Value,
+    nonce: u64,
+    safe: &str,
+    chain_id: u64,
+) -> Result<Value, String> {
     let results = one_page(page)?;
     let mut seen = HashSet::new();
     let mut nonces = Vec::with_capacity(results.len());
@@ -254,7 +260,13 @@ pub(crate) fn build_queue(page: &Value, nonce: u64, safe: &str, chain_id: u64) -
                 "the Queue Service answered for another Safe or chain: {tx}"
             ));
         }
-        let gas = ["safeTxGas", "baseGas", "gasPrice", "gasToken", "refundReceiver"];
+        let gas = [
+            "safeTxGas",
+            "baseGas",
+            "gasPrice",
+            "gasToken",
+            "refundReceiver",
+        ];
         if gas.iter().any(|k| !is_zero(tx.get(*k))) {
             return Err(format!(
                 "the queued transaction at nonce {} sets safeTxGas, baseGas, gasPrice, gasToken or \
@@ -280,7 +292,11 @@ pub(crate) fn build_queue(page: &Value, nonce: u64, safe: &str, chain_id: u64) -
                 (None, Some(d)) => Value::String(d.to_string()),
                 (None, None) => field(tx, k)?,
             };
-            col.push(if *k == "nonce" { Value::from(tx_nonce(tx)?) } else { v });
+            col.push(if *k == "nonce" {
+                Value::from(tx_nonce(tx)?)
+            } else {
+                v
+            });
         }
     }
     let mut out = Map::new();
@@ -319,7 +335,11 @@ pub(crate) fn only_in_transaction_service(
 fn run_tool(cmd: &str, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
     let mut child = Command::new(cmd)
         .args(args)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -446,7 +466,11 @@ pub(crate) fn run_safe(rpc: &str, safe: &str, out: &Path) -> ! {
         &queue_service_url(&queue_api, safe, chain_id),
         key.as_deref(),
     ));
-    let tx_page = or_fail(curl_json(tx_service, &queue_url(&service, safe, nonce), None));
+    let tx_page = or_fail(curl_json(
+        tx_service,
+        &queue_url(&service, safe, nonce),
+        None,
+    ));
     let queue = or_fail(build_queue(&queue_page, nonce, safe, chain_id).map_err(at));
     let only = or_fail(only_in_transaction_service(&tx_page, &queue_page).map_err(at));
     if !only.is_empty() {
@@ -608,11 +632,11 @@ mod tests {
 
     #[test]
     fn service_urls_are_built_from_their_bases() {
+        assert_eq!(config_url("https://c/", 1), "https://c/api/v1/chains/1/");
         assert_eq!(
-            config_url("https://c/", 1),
-            "https://c/api/v1/chains/1/"
+            safe_url("https://s", SAFE),
+            format!("https://s/api/v1/safes/{SAFE}/")
         );
-        assert_eq!(safe_url("https://s", SAFE), format!("https://s/api/v1/safes/{SAFE}/"));
         assert_eq!(
             queue_service_url("https://api.safe.global/queue/", SAFE, 8453),
             format!(
@@ -627,7 +651,13 @@ mod tests {
         let mut second = tx(13, Value::Null);
         second["to"] = Value::Null;
         second["nonce"] = json!("13");
-        let q = build_queue(&page(vec![tx(12, json!("0xabcd")), second]), 12, SAFE, CHAIN).unwrap();
+        let q = build_queue(
+            &page(vec![tx(12, json!("0xabcd")), second]),
+            12,
+            SAFE,
+            CHAIN,
+        )
+        .unwrap();
         assert_eq!(
             q,
             json!({
@@ -682,7 +712,10 @@ mod tests {
         for key in ["value", "operation", "nonce", "safeTxHash"] {
             let mut t = tx(12, Value::Null);
             t[key] = Value::Null;
-            assert!(build_queue(&page(vec![t]), 12, SAFE, CHAIN).is_err(), "{key}");
+            assert!(
+                build_queue(&page(vec![t]), 12, SAFE, CHAIN).is_err(),
+                "{key}"
+            );
         }
         let mut t = tx(12, Value::Null);
         t["nonce"] = json!("12a");
@@ -710,12 +743,21 @@ mod tests {
             ("safeTxGas", json!("1")),
             ("baseGas", json!(1)),
             ("gasPrice", json!("1")),
-            ("gasToken", json!("0x0000000000000000000000000000000000000001")),
-            ("refundReceiver", json!("0x0000000000000000000000000000000000000001")),
+            (
+                "gasToken",
+                json!("0x0000000000000000000000000000000000000001"),
+            ),
+            (
+                "refundReceiver",
+                json!("0x0000000000000000000000000000000000000001"),
+            ),
         ] {
             let mut t = tx(12, Value::Null);
             t[key] = set;
-            assert!(build_queue(&page(vec![t]), 12, SAFE, CHAIN).is_err(), "{key}");
+            assert!(
+                build_queue(&page(vec![t]), 12, SAFE, CHAIN).is_err(),
+                "{key}"
+            );
         }
         let mut zeroes = tx(12, Value::Null);
         zeroes["safeTxGas"] = json!(0);

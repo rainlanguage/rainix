@@ -42,5 +42,5 @@ setup() {
 
 @test "the queue step reads the Queue Service with the caller's SAFE_API_KEY" {
   [ "$(yq -r '.on.workflow_call.secrets.SAFE_API_KEY.required' "$workflow")" = "false" ]
-  [ "$(yq -r '.jobs.run.steps[] | select(.name == "Fetch the Safe queue") | .env.SAFE_API_KEY' "$workflow")" = '${{ secrets.SAFE_API_KEY }}' ]
+  [ "$(yq -r '.jobs.run.steps[] | select(.name == "Fetch the Safe queue") | .env.SAFE_API_KEY' "$workflow")" = "\${{ secrets.SAFE_API_KEY }}" ]
 }
