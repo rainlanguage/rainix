@@ -169,14 +169,16 @@
 //       `[etherscan]` url in `forge config --json` and exit 0 only if all
 //       read verified. Any other failure stands. Semantics:
 //       verify_status_recheck.rs module doc.
+//   safe-queue <rpc-url|alias> <safe> <out>
 //   safe-queue --script <path/to/X.s.sol> --rpc-url <alias|url> --out <file>
-//       rainix-run-script's Safe queue: when the script's compiled ABI has
-//       `queueSafe()`, call it for the Safe, read its nonce, fetch its queued
-//       transactions from the chain's Safe transaction service and write them
-//       to <file> as parallel arrays (to, value, data, operation, nonce,
-//       safeTxHash). No `queueSafe()` writes nothing and exits 0. A queue that
-//       spans pages, has two proposals at one nonce, or a gap is fatal. Run
-//       after `forge build`; needs forge, cast and curl on PATH. Semantics:
+//       A Safe's queued transactions from the Safe Queue Service, written to
+//       <out> as parallel arrays (to, value, data, operation, nonce,
+//       safeTxHash). `--script` reads the Safe from the script's
+//       `queueSafe()` (opted into from its compiled ABI; none writes nothing
+//       and exits 0; run after `forge build`). A queue that spans pages, has
+//       two proposals at one nonce or a gap, sets gas/refund fields, or
+//       disagrees with the chain's Safe Transaction Service is fatal. Needs
+//       cast and curl (and forge for --script) on PATH. Semantics:
 //       safe_queue.rs module doc.
 
 mod agent_context_cap;
@@ -524,6 +526,12 @@ fn main() {
             let config = flag(&args, "--config")
                 .unwrap_or_else(|| fail("verify-status-recheck: --config <file> required"));
             verify_status_recheck::run(Path::new(&log), Path::new(&config));
+        }
+        "safe-queue" if args.get(2).is_some_and(|a| !a.starts_with("--")) => {
+            let [_, _, rpc, safe, out] = args.as_slice() else {
+                fail("safe-queue: <rpc-url|alias> <safe> <out> required");
+            };
+            safe_queue::run_safe(rpc, safe, Path::new(out));
         }
         "safe-queue" => {
             let script = flag(&args, "--script")
