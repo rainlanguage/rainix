@@ -489,8 +489,17 @@ mod tests {
 
     const SAFE: &str = "0x3840aeDaEc8e82f79d8F6a8F6ADCa271E13E0329";
 
+    const CHAIN: u64 = 8453;
+
     fn tx(nonce: u64, data: Value) -> Value {
         json!({
+            "safe": SAFE,
+            "chainId": CHAIN.to_string(),
+            "safeTxGas": "0",
+            "baseGas": "0",
+            "gasPrice": "0",
+            "gasToken": ZERO_ADDRESS,
+            "refundReceiver": ZERO_ADDRESS,
             "to": format!("0x{:040x}", nonce),
             "value": "0",
             "data": data,
@@ -598,16 +607,31 @@ mod tests {
     }
 
     #[test]
+    fn service_urls_are_built_from_their_bases() {
+        assert_eq!(
+            config_url("https://c/", 1),
+            "https://c/api/v1/chains/1/"
+        );
+        assert_eq!(safe_url("https://s", SAFE), format!("https://s/api/v1/safes/{SAFE}/"));
+        assert_eq!(
+            queue_service_url("https://api.safe.global/queue/", SAFE, 8453),
+            format!(
+                "https://api.safe.global/queue/api/v1/multisig-transactions/queue\
+                 ?safes={SAFE}:8453&nonceOrder=asc&limit=100"
+            )
+        );
+    }
+
+    #[test]
     fn the_queue_is_written_as_parallel_arrays_in_nonce_order() {
-        let q = build_queue(
-            &page(vec![tx(12, json!("0xabcd")), tx(13, Value::Null)]),
-            12,
-        )
-        .unwrap();
+        let mut second = tx(13, Value::Null);
+        second["to"] = Value::Null;
+        second["nonce"] = json!("13");
+        let q = build_queue(&page(vec![tx(12, json!("0xabcd")), second]), 12, SAFE, CHAIN).unwrap();
         assert_eq!(
             q,
             json!({
-                "to": [format!("0x{:040x}", 12), format!("0x{:040x}", 13)],
+                "to": [format!("0x{:040x}", 12), ZERO_ADDRESS],
                 "value": ["0", "0"],
                 "data": ["0xabcd", "0x"],
                 "operation": [1, 1],
@@ -620,28 +644,117 @@ mod tests {
     #[test]
     fn an_empty_queue_is_empty_arrays() {
         assert_eq!(
-            build_queue(&page(vec![]), 6).unwrap(),
+            build_queue(&page(vec![]), 6, SAFE, CHAIN).unwrap(),
             json!({"to": [], "value": [], "data": [], "operation": [], "nonce": [], "safeTxHash": []})
         );
     }
 
     #[test]
-    fn a_queue_that_is_not_the_whole_queue_is_refused() {
+    fn a_queue_that_spans_pages_is_refused() {
         let mut more = page(vec![tx(12, Value::Null)]);
         more["next"] = json!("https://s/next");
-        assert!(build_queue(&more, 12).is_err());
-        assert!(build_queue(&page(vec![tx(12, Value::Null), tx(12, Value::Null)]), 12).is_err());
-        assert!(build_queue(&page(vec![tx(12, Value::Null), tx(14, Value::Null)]), 12).is_err());
-        assert!(build_queue(&page(vec![tx(13, Value::Null)]), 12).is_err());
-        assert!(build_queue(&json!({"next": null}), 12).is_err());
+        assert!(build_queue(&more, 12, SAFE, CHAIN).is_err());
+        let mut short = page(vec![tx(12, Value::Null)]);
+        short["count"] = json!(2);
+        assert!(build_queue(&short, 12, SAFE, CHAIN).is_err());
+        let mut uncounted = page(vec![tx(12, Value::Null)]);
+        uncounted.as_object_mut().unwrap().remove("count");
+        assert!(build_queue(&uncounted, 12, SAFE, CHAIN).is_err());
+        assert!(build_queue(&json!({"count": 0, "next": null}), 12, SAFE, CHAIN).is_err());
+    }
+
+    #[test]
+    fn two_proposals_at_one_nonce_are_refused() {
+        let q = page(vec![tx(12, Value::Null), tx(12, Value::Null)]);
+        assert!(build_queue(&q, 12, SAFE, CHAIN).is_err());
+    }
+
+    #[test]
+    fn a_gap_or_a_first_nonce_off_the_safes_is_refused() {
+        let gap = page(vec![tx(12, Value::Null), tx(14, Value::Null)]);
+        assert!(build_queue(&gap, 12, SAFE, CHAIN).is_err());
+        assert!(build_queue(&page(vec![tx(13, Value::Null)]), 12, SAFE, CHAIN).is_err());
+        assert!(build_queue(&page(vec![tx(11, Value::Null)]), 12, SAFE, CHAIN).is_err());
     }
 
     #[test]
     fn a_queued_transaction_missing_a_field_is_refused() {
-        for key in ["to", "value", "operation", "nonce", "safeTxHash"] {
+        for key in ["value", "operation", "nonce", "safeTxHash"] {
             let mut t = tx(12, Value::Null);
             t[key] = Value::Null;
-            assert!(build_queue(&page(vec![t]), 12).is_err(), "{key}");
+            assert!(build_queue(&page(vec![t]), 12, SAFE, CHAIN).is_err(), "{key}");
         }
+        let mut t = tx(12, Value::Null);
+        t["nonce"] = json!("12a");
+        assert!(build_queue(&page(vec![t]), 12, SAFE, CHAIN).is_err());
+    }
+
+    #[test]
+    fn an_answer_for_another_safe_or_chain_is_refused() {
+        let lower = page(vec![tx(12, Value::Null)]);
+        assert!(build_queue(&lower, 12, &SAFE.to_ascii_lowercase(), CHAIN).is_ok());
+        let other = "0x0000000000000000000000000000000000000001";
+        assert!(build_queue(&lower, 12, other, CHAIN).is_err());
+        assert!(build_queue(&lower, 12, SAFE, CHAIN + 1).is_err());
+        let mut numeric = tx(12, Value::Null);
+        numeric["chainId"] = json!(CHAIN);
+        assert!(build_queue(&page(vec![numeric]), 12, SAFE, CHAIN).is_ok());
+        let mut missing = tx(12, Value::Null);
+        missing["safe"] = Value::Null;
+        assert!(build_queue(&page(vec![missing]), 12, SAFE, CHAIN).is_err());
+    }
+
+    #[test]
+    fn a_queued_transaction_setting_gas_or_refund_is_refused() {
+        for (key, set) in [
+            ("safeTxGas", json!("1")),
+            ("baseGas", json!(1)),
+            ("gasPrice", json!("1")),
+            ("gasToken", json!("0x0000000000000000000000000000000000000001")),
+            ("refundReceiver", json!("0x0000000000000000000000000000000000000001")),
+        ] {
+            let mut t = tx(12, Value::Null);
+            t[key] = set;
+            assert!(build_queue(&page(vec![t]), 12, SAFE, CHAIN).is_err(), "{key}");
+        }
+        let mut zeroes = tx(12, Value::Null);
+        zeroes["safeTxGas"] = json!(0);
+        zeroes["gasToken"] = Value::Null;
+        zeroes["refundReceiver"] = json!(ZERO_ADDRESS);
+        assert!(build_queue(&page(vec![zeroes]), 12, SAFE, CHAIN).is_ok());
+    }
+
+    #[test]
+    fn a_transaction_service_behind_the_chain_is_refused() {
+        assert!(check_service_nonce(&json!({"nonce": "12"}), 12).is_ok());
+        assert!(check_service_nonce(&json!({"nonce": 12}), 12).is_ok());
+        assert!(check_service_nonce(&json!({"nonce": "11"}), 12).is_err());
+        assert!(check_service_nonce(&json!({"nonce": 13}), 12).is_err());
+        assert!(check_service_nonce(&json!({}), 12).is_err());
+    }
+
+    #[test]
+    fn a_proposal_only_the_transaction_service_lists_is_reported() {
+        let queue = page(vec![tx(12, Value::Null), tx(13, Value::Null)]);
+        let mut upper = tx(13, Value::Null);
+        upper["safeTxHash"] = json!(format!("0x{:064X}", 0xabu64));
+        let mut lower = tx(13, Value::Null);
+        lower["safeTxHash"] = json!(format!("0x{:064x}", 0xabu64));
+        let queue_ab = page(vec![tx(12, Value::Null), lower]);
+        assert_eq!(
+            only_in_transaction_service(&page(vec![tx(12, Value::Null)]), &queue).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            only_in_transaction_service(&page(vec![upper.clone()]), &queue_ab).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            only_in_transaction_service(&page(vec![upper]), &queue).unwrap(),
+            vec![format!("13:0x{:064x}", 0xabu64)]
+        );
+        let mut more = page(vec![tx(12, Value::Null)]);
+        more["next"] = json!("https://s/next");
+        assert!(only_in_transaction_service(&more, &queue).is_err());
     }
 }
