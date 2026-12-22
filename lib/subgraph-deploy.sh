@@ -39,7 +39,7 @@ subgraph_require_env() {
 #
 # The tools are arguments, not PATH lookups, so the task pins them to store
 # paths and tests can substitute stubs.
-# Usage: subgraph_deploy <graph> <npm> <rainix-static> <goldsky>
+# Usage: subgraph_deploy <graph> <npm> <rainix-static> <goldsky> <forge>
 #
 # Secret handling, since ORMI_DEPLOY_KEY and GOLDSKY_TOKEN are credentials:
 #   - Tracing is switched off first. `set -x` (or `bash -x`) would print a
@@ -58,7 +58,7 @@ subgraph_require_env() {
 #     are therefore trusted with these credentials.
 subgraph_deploy() {
   set +x
-  local graph="$1" npm="$2" static="$3" goldsky="$4"
+  local graph="$1" npm="$2" static="$3" goldsky="$4" forge="$5"
   local ormi_node="https://subgraph.api.ormilabs.com/deploy"
   local ormi_ipfs="https://subgraph.api.ormilabs.com/ipfs"
 
@@ -90,6 +90,12 @@ subgraph_deploy() {
     subgraph_require_env GOLDSKY_QUERY_BASE || return 1
     ;;
   esac
+
+  # A manifest may compile handlers from a soldeer package, so a repo that
+  # locks dependencies installs them before the build.
+  if [ -f soldeer.lock ]; then
+    "$forge" soldeer install || return 1
+  fi
 
   # <dir>/abis and <dir>/generated are committed, so the deploy compiles the
   # subgraph directly from them.
