@@ -34,3 +34,27 @@ setup() {
   # Refused before anything is built.
   [[ "$output" != *"/bin/forge build"* ]]
 }
+
+@test "subgraph-build installs a repo's locked soldeer dependencies before forge build" {
+  [ -f soldeer.lock ]
+  run subgraph-build
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '/bin/forge soldeer install$' <<<"$output")" -eq 1 ]
+  [ "$(grep -c '/bin/forge build$' <<<"$output")" -eq 1 ]
+  install_at="$(grep -n '/bin/forge soldeer install$' <<<"$output" | cut -d: -f1)"
+  build_at="$(grep -n '/bin/forge build$' <<<"$output" | cut -d: -f1)"
+  [ "$install_at" -lt "$build_at" ]
+}
+
+@test "subgraph-build does not run soldeer install in a repo without soldeer.lock" {
+  repo="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$repo/subgraph"
+  cp -r foundry.toml src "$repo/"
+  (cd subgraph && cp -r package.json package-lock.json networks.json schema.graphql subgraph.yaml src "$repo/subgraph/")
+  cd "$repo"
+  run subgraph-build
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"soldeer install"* ]]
+  [ "$(grep -c '/bin/forge build$' <<<"$output")" -eq 1 ]
+  [[ "$output" == *"Build completed"* ]]
+}

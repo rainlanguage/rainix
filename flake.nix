@@ -428,6 +428,9 @@
             # Refuses a dir that is not a path of plain names or holds no subgraph.
             targets="$(${rainix-static}/bin/rainix-static subgraph-targets "$dir")"
 
+            if [ -f soldeer.lock ]; then
+              ${pkgs.foundry-bin}/bin/forge soldeer install
+            fi
             ${pkgs.foundry-bin}/bin/forge build
             (cd "./$dir" && ${pkgs.nodejs_22}/bin/npm ci && ${the-graph}/bin/graph codegen)
             while IFS=$'\t' read -r network _ _ manifest <&3; do
@@ -466,7 +469,8 @@
               ${the-graph}/bin/graph \
               ${pkgs.nodejs_22}/bin/npm \
               ${rainix-static}/bin/rainix-static \
-              ${goldsky}/bin/goldsky
+              ${goldsky}/bin/goldsky \
+              ${pkgs.foundry-bin}/bin/forge
           '';
           additionalBuildInputs = node-build-inputs;
         };

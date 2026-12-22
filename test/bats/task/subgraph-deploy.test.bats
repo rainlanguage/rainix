@@ -87,6 +87,12 @@ nv="$5"
 case " ${DEPLOY_FAILS:-} " in *" ${nv%%/*} "*) exit 1 ;; esac
 echo "$nv" >>"$HOSTED"
 GS
+  # forge fails when $FORGE_FAILS is set.
+  cat >"$work/bin/forge" <<'EOF'
+#!/usr/bin/env bash
+echo "forge $* key=${ORMI_DEPLOY_KEY-${GOLDSKY_TOKEN-unset}}" >>"$CALLS_LOG"
+if [ -n "${FORGE_FAILS:-}" ]; then exit 1; fi
+EOF
   chmod +x "$work/bin/"*
 
   export CALLS_LOG="$log"
@@ -119,7 +125,7 @@ deploy() {
   run bash $flags -c '
     source "$1/lib/subgraph.sh"
     source "$1/lib/subgraph-deploy.sh"
-    subgraph_deploy "$2/graph" "$2/npm" "$2/rainix-static" "$2/goldsky"
+    subgraph_deploy "$2/graph" "$2/npm" "$2/rainix-static" "$2/goldsky" "$2/forge"
   ' _ "$repo_root" "$work/bin"
 }
 
@@ -464,4 +470,41 @@ zerog_and_base() {
   PROBE_RC=10 deploy
   [ "$status" -eq 0 ]
   [ "$(logged '^goldsky ')" -eq 1 ]
+}
+
+@test "a repo with soldeer.lock installs its locked dependencies once, before npm ci" {
+  two_networks
+  : >"$work/soldeer.lock"
+  PROBE_RC=10 deploy
+  [ "$status" -eq 0 ]
+  [ "$(logged '^forge ')" -eq 1 ]
+  [ "$(sed -n '1,2p' "$log")" = $'forge soldeer install key=unset\nnpm ci key=unset' ]
+  [ "$(logged '^graph deploy ')" -eq 2 ]
+}
+
+@test "a repo without soldeer.lock never calls forge and deploys" {
+  [ ! -e "$work/soldeer.lock" ]
+  PROBE_RC=10 deploy
+  [ "$status" -eq 0 ]
+  [ "$(logged '^forge')" -eq 0 ]
+  [ "$(sed 's/ .*//' "$log" | tr '\n' ' ')" = "npm graph hash probe graph " ]
+  [ "$(logged '^graph deploy raindex-mainnet ')" -eq 1 ]
+}
+
+@test "a failed soldeer install fails the task before npm ci, any build, probe or deploy" {
+  zerog_and_base
+  : >"$work/soldeer.lock"
+  FORGE_FAILS=1 PROBE_RC=10 deploy
+  [ "$status" -ne 0 ]
+  [ "$(cat "$log")" = "forge soldeer install key=unset" ]
+  [ ! -s "$hosted" ]
+}
+
+@test "neither the deploy key nor the Goldsky token is in forge's environment" {
+  zerog_and_base
+  : >"$work/soldeer.lock"
+  PROBE_RC=10 deploy
+  [ "$status" -eq 0 ]
+  [ "$(logged '^forge ')" -eq 1 ]
+  [ "$(logged '^forge soldeer install key=unset$')" -eq 1 ]
 }
