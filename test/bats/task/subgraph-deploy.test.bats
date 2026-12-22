@@ -471,3 +471,40 @@ zerog_and_base() {
   [ "$status" -eq 0 ]
   [ "$(logged '^goldsky ')" -eq 1 ]
 }
+
+@test "a repo with soldeer.lock installs its locked dependencies once, before npm ci" {
+  two_networks
+  : >"$work/soldeer.lock"
+  PROBE_RC=10 deploy
+  [ "$status" -eq 0 ]
+  [ "$(logged '^forge ')" -eq 1 ]
+  [ "$(sed -n '1,2p' "$log")" = $'forge soldeer install key=unset\nnpm ci key=unset' ]
+  [ "$(logged '^graph deploy ')" -eq 2 ]
+}
+
+@test "a repo without soldeer.lock never calls forge and deploys" {
+  [ ! -e "$work/soldeer.lock" ]
+  PROBE_RC=10 deploy
+  [ "$status" -eq 0 ]
+  [ "$(logged '^forge')" -eq 0 ]
+  [ "$(sed 's/ .*//' "$log" | tr '\n' ' ')" = "npm graph hash probe graph " ]
+  [ "$(logged '^graph deploy raindex-mainnet ')" -eq 1 ]
+}
+
+@test "a failed soldeer install fails the task before npm ci, any build, probe or deploy" {
+  zerog_and_base
+  : >"$work/soldeer.lock"
+  FORGE_FAILS=1 PROBE_RC=10 deploy
+  [ "$status" -ne 0 ]
+  [ "$(cat "$log")" = "forge soldeer install key=unset" ]
+  [ ! -s "$hosted" ]
+}
+
+@test "neither the deploy key nor the Goldsky token is in forge's environment" {
+  zerog_and_base
+  : >"$work/soldeer.lock"
+  PROBE_RC=10 deploy
+  [ "$status" -eq 0 ]
+  [ "$(logged '^forge ')" -eq 1 ]
+  [ "$(logged '^forge soldeer install key=unset$')" -eq 1 ]
+}
