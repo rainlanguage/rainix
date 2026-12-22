@@ -87,6 +87,12 @@ nv="$5"
 case " ${DEPLOY_FAILS:-} " in *" ${nv%%/*} "*) exit 1 ;; esac
 echo "$nv" >>"$HOSTED"
 GS
+  # forge fails when $FORGE_FAILS is set.
+  cat >"$work/bin/forge" <<'EOF'
+#!/usr/bin/env bash
+echo "forge $* key=${ORMI_DEPLOY_KEY-${GOLDSKY_TOKEN-unset}}" >>"$CALLS_LOG"
+if [ -n "${FORGE_FAILS:-}" ]; then exit 1; fi
+EOF
   chmod +x "$work/bin/"*
 
   export CALLS_LOG="$log"
@@ -119,7 +125,7 @@ deploy() {
   run bash $flags -c '
     source "$1/lib/subgraph.sh"
     source "$1/lib/subgraph-deploy.sh"
-    subgraph_deploy "$2/graph" "$2/npm" "$2/rainix-static" "$2/goldsky"
+    subgraph_deploy "$2/graph" "$2/npm" "$2/rainix-static" "$2/goldsky" "$2/forge"
   ' _ "$repo_root" "$work/bin"
 }
 
